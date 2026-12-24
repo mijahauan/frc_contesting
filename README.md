@@ -639,7 +639,7 @@ ignores. See [sigmond/README.md](sigmond/README.md#data-mapping-sink--wspr_dbspo
 **Data Source:**
 - `frc-spot-store` (sigmond) or `storedb` (WSPRDaemon); see [Architecture Diagram](#architecture-diagram)
 - Typical rate: 10–100 WSPR spots per 2-minute cycle; FT8/FT4 add hundreds per minute on busy bands
-- Retention: 30 days with `frc-spot-store` (configurable); otherwise as configured on the server
+- Retention: 7 days, with `frc-spot-store` (configurable) and with `storedb`
 
 ---
 
@@ -757,7 +757,7 @@ The dashboard receives spot data via a script called by WSPRDaemon after each de
 
 #### How it works
 
-After each decode cycle, WSPRDaemon calls [storedb/storedb.sh](storedb/storedb.sh), which activates the virtual environment and runs [storedb/storedb.py](storedb/storedb.py). The Python script reads the decoded spots from `/dev/shm/wsprdaemon/uploads/wsprnet/spots.txt` and upserts them into the `wspr_db.spots` MongoDB collection. Upsert is used to avoid duplicates if the script is called more than once for the same cycle.
+After each decode cycle, WSPRDaemon calls [storedb/storedb.sh](storedb/storedb.sh), which activates the virtual environment and runs [storedb/storedb.py](storedb/storedb.py). The Python script reads the decoded spots from `/dev/shm/wsprdaemon/uploads/wsprnet/spots.txt` and writes them to the same SQLite table as `frc-spot-store` (`/var/lib/frc/spots.db`, or `FRC_SPOTS_DB`), keeping 7 days. A unique key on time, callsign, mode and band stores each spot once, however often the script runs.
 
 Credentials and receiver configuration are read from `.env` — no hardcoded values.
 

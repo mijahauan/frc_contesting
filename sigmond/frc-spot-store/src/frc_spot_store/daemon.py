@@ -75,6 +75,9 @@ class Daemon:
         self.store_health = 'unknown'
         self.lag_rows = 0
         self._gaps_reported: set[tuple[str, int]] = set()
+        # Set when the store set an old-schema file aside: the cursor then
+        # restarts at the oldest sink row, to refill the new, empty file.
+        self._refill = False
 
     # ---------------------------------------------------------------- state
     def snapshot(self) -> dict:
@@ -143,8 +146,14 @@ class Daemon:
             if self.store is None:
                 self.store = SpotStore(self.cfg['store']['path'],
                                        self.cfg['store']['retention_days'])
+                if self.store.migrated_from:
+                    log.warning('old-schema spots database moved to %s; refilling %s from the sink',
+                                self.store.migrated_from, self.cfg['store']['path'])
+                    self._refill = True
             self.store.ping()
             self.store.ensure_indexes()
+            if self._refill:
+                self._restart_at_oldest()
             self.store_health = 'ok'
             return True
         except Exception as e:  # sqlite3.Error, or OSError creating the directory
@@ -157,6 +166,15 @@ class Daemon:
                 self.store.close()
                 self.store = None
             return False
+
+    def _restart_at_oldest(self) -> None:
+        lo, _ = self.sink.id_bounds()
+        start = max(lo - 1, 0)
+        self.cursor.save(start)
+        with self.lock:
+            self.last_id = start
+        self._refill = False
+        log.info('cursor restarted after sink id %d (oldest spot row %d)', start, lo)
 
     def _init_cursor(self) -> None:
         saved = self.cursor.load()

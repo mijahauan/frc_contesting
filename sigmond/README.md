@@ -38,10 +38,18 @@ called `spots`. Earlier versions kept them in a MongoDB collection,
 `setup-mongodb.sh`.
 
 * **frc-spot-store** owns the file and writes alone, in WAL mode. Each row
-  carries the dashboard's fields plus `ts`, the spot time in epoch seconds.
-  A unique `spot_key` turns a repeated spot into a no-op, so the first stored
-  copy wins. Once an hour the service deletes spots older than
-  `[store] retention_days` (default 30; 0 keeps them all).
+  holds only what the dashboard reads: `ts` (spot time, epoch seconds UTC),
+  `callsign`, `grid`, `frequency`, `band`, `mode`, `snr`, `drift` and `power`,
+  about 75 bytes per spot. The dashboard derives the `YYMMDD HHMM` times from
+  `ts`. A unique key on `(ts, callsign, mode, band)` turns a repeated spot into
+  a no-op, so the first stored copy wins; that key also serves the time windows.
+  Once an hour the service deletes spots older than `[store] retention_days`
+  (default 7; 0 keeps them all) and returns the freed space to the disk. The
+  WAL file shrinks back to 16 MB after each checkpoint.
+* **Old files.** When frc-spot-store finds a spots file from before this
+  schema, it renames it to `spots.db.v1-<YYYYMMDD>`, starts a new one, and
+  refills it from the oldest spot still in the sink. Delete the renamed file
+  once you no longer need it.
 * **frc-dashboard** opens the file read-only, one connection per query.
   `FRC_SPOTS_DB` names the file (default `/var/lib/frc/spots.db`). Set it in
   `/etc/frc-dashboard/env/default.env` if you move `[store] path`.
@@ -122,9 +130,11 @@ defaults until you add it from `config/frc-dashboard-config.toml.template`.
 | `drift` (Hz/min) | `drift_hz_per_s × 60` | null |
 | `power`, `dt`, `sync` | `pwr_dbm`, `dt`, `sync_quality` | null, `dt`, null |
 
-Extra fields that the dashboard ignores: `ts` (epoch seconds, UTC; the
-dashboard's time windows and the retention sweep use it), `spot_key` (unique key `mode|slot|call|band`), `reporter_id`,
-`radiod_id`, `decoder`, `source`, plus `score`/`message` for FT8/FT4.
+The translation produces more fields than the table keeps. The table stores
+`ts` (epoch seconds, UTC) in place of `date`/`time`, and drops `rx_callsign`
+(the dashboard shows its configured callsign), `dt`, `sync`, `jobtype`,
+`reporter_id`, `radiod_id`, `decoder`, `source`, `score` and `message`, which
+no page reads.
 
 Skipped rows, which `frc-spot-store status --json` counts by reason:
 no usable grid (blank, or `RR73` sign-offs), unresolved callsign hash,
@@ -144,12 +154,14 @@ and duplicate decodes (the strongest SNR is kept).
   and skipped, so it can't stall the cursor. If `sink.db` is rebuilt
   (the ids restart), the cursor resets and re-reads it; upserts are idempotent.
 * **Duplicates:** within a batch the strongest-SNR decode wins. Across batches
-  the first stored copy wins (`INSERT OR IGNORE` on `spot_key`).
+  the first stored copy wins (`INSERT OR IGNORE` on `(ts, callsign, mode, band)`).
 * **Gap warnings** (`gap_psk` / `gap_wspr` counters) assume the producer was
   writing continuously. If psk-recorder itself was stopped, the warning can be
   a false positive.
 * **First start** backfills everything still in the sink (`start_at = "oldest"`).
-* **Retention:** spots older than 30 days go, checked hourly (`[store] retention_days`).
+* **Retention:** spots older than 7 days go, checked hourly (`[store] retention_days`).
+* **Sink reads:** one indexed range read per target (`wspr`, `psk`) every 15 s
+  (`[sink] poll_interval_sec`).
 * **FT8/FT4 SNR:** psk-recorder's default `decode_ft8` decoder (ft8_lib) emits
   an uncalibrated score, not dB, so `snr` is null. The map popup then leaves out
   the SNR line (and the Drift line, for the same reason). Switching psk-recorder to `decoder_kind = "jt9"` gives calibrated

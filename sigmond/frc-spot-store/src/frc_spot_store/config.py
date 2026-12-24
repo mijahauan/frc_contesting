@@ -20,7 +20,7 @@ COORDINATION_ENV_PATH = Path('/etc/sigmond/coordination.env')
 DEFAULTS: dict = {
     'sink': {
         'path': '/var/lib/sigmond/sink.db',
-        'poll_interval_sec': 5.0,
+        'poll_interval_sec': 15.0,
         'batch_size': 2000,
         # First start only (no cursor yet): "oldest" backfills everything
         # still in the sink (~24 h WSPR, ~1 h FT8/FT4); "now" skips history.
@@ -35,7 +35,7 @@ DEFAULTS: dict = {
         # SQLite file this service owns; frc-dashboard reads it read-only.
         'path': '/var/lib/frc/spots.db',
         # Spots older than this are deleted (hourly); 0 keeps forever.
-        'retention_days': 30,
+        'retention_days': 7,
     },
     'station': {
         # Blank → STATION_REPORTER_ID (then STATION_CALL) from coordination.env

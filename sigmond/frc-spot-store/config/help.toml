@@ -39,8 +39,8 @@ hidden = true
 [store.retention_days]
 title          = "Days of spots to keep"
 help           = """frc-spot-store deletes spots older than this (checked hourly).
-FT8 is roughly 100-150 MB/day on a busy receiver. 0 keeps forever."""
-example        = "30"
+A busy receiver stores about 75 bytes per spot. 0 keeps forever."""
+example        = "7"
 validator_hint = "integer >= 0"
 
 [station.rx_callsign]

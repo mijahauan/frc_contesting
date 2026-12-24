@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from time import gmtime, strftime
 from urllib.parse import quote
 
 import maidenhead
@@ -30,8 +31,7 @@ WINDOW_ERROR = 'lastInterval must be an integer from 1 to 1440'
 # (map_ft.js, states.js, bands.js), plus id and ts for incremental fetches.
 MAP_FIELDS = ('id', 'ts', 'time', 'band', 'mode', 'frequency', 'snr', 'drift', 'power',
               'tx_sign', 'tx_lat', 'tx_lon')
-_MAP_COLUMNS = ('id', 'ts', 'date', 'time', 'frequency', 'mode', 'snr', 'drift', 'power',
-                'callsign', 'grid')
+_MAP_COLUMNS = ('id', 'ts', 'frequency', 'mode', 'snr', 'drift', 'power', 'callsign', 'grid')
 # Rows per chunk written to the socket: one write per row would cost a
 # system call per spot.
 _CHUNK_ROWS = 500
@@ -86,6 +86,19 @@ def _execute(con, sql, params):
         if 'no such table' in str(e):
             return iter(())
         raise
+
+
+def _minute_label(cache, ts):
+    """
+    The "YYMMDD HHMM" UTC label of epoch second ts, as the old date and time
+    columns gave it.  cache maps minute → label: a window holds many spots
+    per minute, so each label is formatted once.
+    """
+    minute = ts // 60
+    label = cache.get(minute)
+    if label is None:
+        label = cache[minute] = strftime('%y%m%d %H%M', gmtime(minute * 60))
+    return label
 
 
 def _window_sql(columns):
@@ -152,8 +165,9 @@ def fetch_spots_for_table(last_interval=15):
     cq_zones = current_app.config['CQ_ZONES']
 
     # Spots in chronological order
-    docs = query_spots(last_interval, ('id', 'grid', 'frequency', 'date', 'time', 'mode'), as_dicts=True)
+    docs = query_spots(last_interval, ('id', 'ts', 'grid', 'frequency', 'mode'), as_dicts=True)
 
+    labels = {}
     results = []
     for doc in docs:
         # Convert transmitter grid square to coordinates
@@ -167,12 +181,24 @@ def fetch_spots_for_table(last_interval=15):
             "id": f"${doc.get('id')}",
             "band": band,
             "grid": f"{doc.get('grid')}",
-            "time": f"{doc.get('date')} {doc.get('time')}",
+            "time": _minute_label(labels, doc['ts']),
             "cq_zone": zone,
             "mode": f"{doc.get('mode')}",
         })
 
     return results
+
+
+def spots_for_indicators(minutes):
+    """
+    Spots of the last `minutes` for services/psws.py spot_indicators(): an
+    iterator of dicts with grid, frequency, and the old YYMMDD date and HHMM
+    time strings, derived from ts.
+    """
+    labels = {}
+    for grid, freq, ts in query_spots(minutes, ('grid', 'frequency', 'ts')):
+        date, hhmm = _minute_label(labels, ts).split(' ')
+        yield {'grid': grid, 'frequency': freq, 'date': date, 'time': hhmm}
 
 
 def fetch_spots_for_map(last_interval=15):
@@ -191,11 +217,11 @@ def fetch_spots_for_map(last_interval=15):
         - tx_sign, tx_lat, tx_lon: transmitter call and grid centre; a
           malformed grid gives 0, 0, as before
 
-    rx carries the receiver once for the whole answer: its callsign as the
-    spots record it (the configured one when the window holds no spots) and
-    the centre of the configured grid square.  last_id is the largest row id
-    sent (0 when none).  static/js/spotfeed.js decodeSpots() turns this back
-    into the objects the pages read.
+    rx carries the receiver once for the whole answer: the configured
+    callsign (RECEIVER_CALLSIGN) and the centre of the configured grid square.
+    The spots database no longer stores a receiver callsign per spot.
+    last_id is the largest row id sent (0 when none).  static/js/spotfeed.js
+    decodeSpots() turns this back into the objects the pages read.
 
     The old answer's dt and sync went unread by every page, so the compact
     answer leaves them out.
@@ -212,20 +238,15 @@ def fetch_spots_for_map(last_interval=15):
 def _map_chunks(path, start, rx_sign, rxlat, rxlon):
     con = _connect(path)
     try:
-        if con is not None:
-            # The receiver callsign of the newest spot: one index seek.
-            for (sign,) in _execute(con, "SELECT rx_callsign FROM spots WHERE ts >= ? "
-                                         "ORDER BY ts DESC, id DESC LIMIT 1", (start,)):
-                rx_sign = sign
         yield ('{"v":1,"rx":' + _encode({'sign': rx_sign, 'lat': rxlat, 'lon': rxlon})
                + ',"fields":' + _encode(MAP_FIELDS) + ',"rows":[')
         last_id = 0
         if con is not None:
             rows = _execute(con, _window_sql(_MAP_COLUMNS), (start,))
             # A window holds few distinct grids and frequencies: convert each once.
-            where, band_of = {}, {}
+            where, band_of, labels = {}, {}, {}
             buf, sep = [], ''
-            for id_, ts, date, hhmm, freq, mode, snr, drift, power, call, grid in rows:
+            for id_, ts, freq, mode, snr, drift, power, call, grid in rows:
                 loc = where.get(grid)
                 if loc is None:
                     try:
@@ -238,7 +259,7 @@ def _map_chunks(path, start, rx_sign, rxlat, rxlon):
                     band = band_of[freq] = frequency_to_band(freq)
                 if id_ > last_id:
                     last_id = id_
-                buf.append(_encode((id_, ts, f"{date} {hhmm}", band, mode, freq, snr, drift, power,
+                buf.append(_encode((id_, ts, _minute_label(labels, ts), band, mode, freq, snr, drift, power,
                                     call, loc[0], loc[1])))
                 if len(buf) >= _CHUNK_ROWS:
                     yield sep + ','.join(buf)

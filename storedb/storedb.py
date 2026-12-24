@@ -10,11 +10,10 @@ load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'sigmond', 'frc-spot-store', 'src'))
 from frc_spot_store.store import SpotStore  # noqa: E402
 
-spots_db          = os.getenv('FRC_SPOTS_DB', '/var/lib/frc/spots.db')
-receiver_callsign = os.getenv('RECEIVER_CALLSIGN', 'Unknown')
+spots_db = os.getenv('FRC_SPOTS_DB', '/var/lib/frc/spots.db')
 
-# No retention: the MongoDB collection this replaces had no TTL either.
-store = SpotStore(spots_db, retention_days=0)
+# Same 7-day retention as frc-spot-store's default; the sweep runs on each call.
+store = SpotStore(spots_db, retention_days=7)
 store.ensure_indexes()
 
 
@@ -41,12 +40,7 @@ SPOTS_FILE = '/dev/shm/wsprdaemon/uploads/wsprnet/spots.txt'
 # wsprd decode line format (space-separated):
 #   date time sync snr dt freq call grid power drift jobtype
 # e.g. "260803 1406  0.78  -6 -0.70  7.0400199 KC3SDJ  EN90  23  0  2"
-#
-# NOTE: previously this parser mislabeled columns — "sync" (index 2) was
-# stored as "snr", and "dt" (index 4) was stored as "drift". The real snr
-# was discarded under a meaningless "db" key, and power/drift/jobtype were
-# never captured at all. Fixed here; only affects spots ingested after this
-# change — already-stored documents keep their old (mislabeled) fields.
+# sync, dt and jobtype go unstored: no dashboard page reads them.
 docs = []
 with open(SPOTS_FILE, 'r') as f:
     for line in f:
@@ -57,30 +51,20 @@ with open(SPOTS_FILE, 'r') as f:
         freq_mhz = float(parts[5])
         callsign = parts[6].strip('<>')
 
-        document = {
-            "date":        parts[0],
-            "time":        parts[1],
-            "sync":        float(parts[2]),
-            "snr":         int(parts[3]),
-            "dt":          float(parts[4]),
-            "frequency":   freq_mhz,
-            "callsign":    callsign,
-            "grid":        parts[7],
-            "power":       int(parts[8]),
-            "drift":       int(parts[9]),
-            "jobtype":     int(parts[10]) if len(parts) > 10 else None,
-            "rx_callsign": receiver_callsign,
-            "mode":        "wspr",
-            "band":        frequency_to_band(freq_mhz),
-        }
-
-        # Insert-or-ignore on a natural key, so re-reading spots.txt stores
-        # each spot once
-        ts = datetime.strptime(parts[0] + parts[1], '%y%m%d%H%M').replace(tzinfo=timezone.utc)
-        document["ts"] = ts
-        document["spot_key"] = (f"wspr|{ts.strftime('%Y%m%dT%H%M%S')}|{callsign}|"
-                                f"{document['frequency']}")
-        docs.append(document)
+        # Only the columns the dashboard reads (see frc_spot_store.store).
+        # The unique key (ts, callsign, mode, band) stores each spot once when
+        # spots.txt is read again.
+        docs.append({
+            "ts":        datetime.strptime(parts[0] + parts[1], '%y%m%d%H%M').replace(tzinfo=timezone.utc),
+            "callsign":  callsign,
+            "grid":      parts[7],
+            "frequency": freq_mhz,
+            "band":      frequency_to_band(freq_mhz),
+            "mode":      "wspr",
+            "snr":       int(parts[3]),
+            "power":     int(parts[8]),
+            "drift":     int(parts[9]),
+        })
 
 store.write(docs)
 store.close()

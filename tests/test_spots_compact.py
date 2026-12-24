@@ -16,7 +16,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 import services.spots  # noqa: E402
 from reference import spots_ref  # noqa: E402
 from compact import DROPPED_KEYS, OLD_KEYS, RX_KEYS, SENT_KEYS, decode, node_decode  # noqa: E402
-from test_spots_sqlite import NOW, FixedDatetime, write_spots  # noqa: E402
+from reference import psws_ref  # noqa: E402
+from spotdb import reference_db, write_spots  # noqa: E402
+from test_spots_sqlite import NOW, FixedDatetime  # noqa: E402
 
 FIELDS = ['id', 'ts', 'time', 'band', 'mode', 'frequency', 'snr', 'drift', 'power',
           'tx_sign', 'tx_lat', 'tx_lon']
@@ -63,7 +65,7 @@ def app(tmp_path, monkeypatch):
 @pytest.mark.parametrize('minutes', [1, 15, 60, 1440])
 def test_compact_decodes_to_reference(app, minutes):
     answer = app.test_client().get(f'/spots?lastInterval={minutes}').get_json()
-    with app.app_context():
+    with reference_db(app):
         ref = spots_ref.fetch_spots_for_map(minutes)
     assert answer['v'] == 1 and answer['fields'] == FIELDS
     assert answer['rx']['sign'] == 'W3USR/06'
@@ -78,6 +80,30 @@ def test_compact_decodes_to_reference(app, minutes):
             assert all(got[k] is None for k in DROPPED_KEYS)
     bad = [s for s in decode(answer) if s['tx_sign'].startswith('BAD')]
     assert len(bad) == 3 and all((s['tx_lat'], s['tx_lon']) == (0, 0) for s in bad)
+
+
+@pytest.mark.parametrize('minutes', [1, 15, 1440])
+def test_table_equals_reference(tmp_path, monkeypatch, minutes):
+    # Valid grids only: a malformed one fails /tbspots on both sides alike.
+    app = make_app(tmp_path, monkeypatch, random_spots(400))
+    got = app.test_client().get(f'/tbspots?lastInterval={minutes}').get_json()
+    with reference_db(app):
+        want = spots_ref.fetch_spots_for_table(minutes)
+    assert len(got) > 0 and got == want
+
+
+def test_psws_spot_indicators_equal_reference(app):
+    from services import psws
+    psws._cache.clear()
+    psws_ref._cache.clear()
+    got = app.test_client().get('/api/psws').get_json()['spots']
+    with reference_db(app):
+        want = psws_ref.spot_indicators(
+            lambda minutes: spots_ref.query_spots(minutes, 'grid, frequency, date, time'),
+            'FN21ej', __import__('maidenhead').to_location, __import__('utils.bands').bands.frequency_to_band)
+    psws._cache.clear()
+    psws_ref._cache.clear()
+    assert got['available'] and got == want
 
 
 def test_spots_response_is_streamed(app):
@@ -118,7 +144,7 @@ def test_memory_under_quarter_of_reference(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch, random_spots(20000, seed=11, span_min=1430))
 
     def reference():
-        with app.app_context():
+        with reference_db(app):
             json.dumps(spots_ref.fetch_spots_for_map(1440))
 
     body = []

@@ -167,9 +167,9 @@ class Daemon:
                 # without a full count(*) scan every probe.
                 lo, hi = con.execute('SELECT min(id), max(id) FROM spots').fetchone()
                 count = 0 if hi is None else hi - lo + 1
-                row = con.execute('SELECT date, time FROM spots ORDER BY ts DESC LIMIT 1').fetchone()
+                row = con.execute('SELECT ts FROM spots ORDER BY ts DESC LIMIT 1').fetchone()
             if row:
-                latest = f'{row[0]} {row[1]}'
+                latest = time.strftime('%y%m%d %H%M', time.gmtime(row[0]))
             db_ok = True
         except Exception as e:
             err = (err + '; ' if err else '') + f'spots_db: {e}'

@@ -7,12 +7,11 @@ import pytest
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, 'sigmond', 'frc-spot-store', 'src'))
-from frc_spot_store.store import SpotStore  # noqa: E402
+sys.path.insert(0, os.path.dirname(__file__))
+from spotdb import write_spots  # noqa: E402
 
 import services.spots  # noqa: E402
 
-sys.path.insert(0, os.path.dirname(__file__))
 from compact import decode  # noqa: E402
 
 NOW = datetime(2026, 12, 25, 0, 5, 20, tzinfo=timezone.utc)
@@ -33,24 +32,6 @@ class FixedDatetime(datetime):
     @classmethod
     def now(cls, tz=None):
         return NOW if tz else NOW.replace(tzinfo=None)
-
-
-def write_spots(path, rows):
-    store = SpotStore(str(path), retention_days=0)
-    store.ensure_indexes()
-    docs = []
-    for call, ts, grid, mhz, mode, snr in rows:
-        docs.append({
-            'callsign': call, 'rx_callsign': 'W3USR/06', 'grid': grid, 'frequency': mhz,
-            'band': 'x', 'mode': mode, 'date': ts.strftime('%y%m%d'), 'time': ts.strftime('%H%M'),
-            'ts': ts, 'snr': snr, 'drift': 1 if mode == 'wspr' else None,
-            'power': 23 if mode == 'wspr' else None, 'dt': -0.4,
-            'sync': 0.25 if mode == 'wspr' else None, 'jobtype': None,
-            'spot_key': f'{mode}|{ts:%Y%m%dT%H%M%S}|{call}',
-        })
-    # Insert out of time order: the API must still sort by time.
-    store.write(docs[::-1])
-    store.close()
 
 
 @pytest.fixture
@@ -127,3 +108,23 @@ def test_psws_spot_indicators_read_sqlite(client):
     # All six spots are inside the 6-hour window; one per band except 40 m (two).
     counts = {b: sum(n for _, n, _ in bins) for b, bins in spots['bands'].items()}
     assert counts == {'20m': 2, '40m': 2, '10m': 1, '80m': 1}
+
+
+def test_database_replaced_under_the_dashboard(tmp_path, monkeypatch):
+    """frc-spot-store sets an old file aside and creates a new one: the next request sees it."""
+    db = tmp_path / 'spots.db'
+    write_spots(db, SPOTS)
+    monkeypatch.setenv('FRC_SPOTS_DB', str(db))
+    monkeypatch.setenv('RECEIVER_GRIDSQUARE', 'FN21ej')
+    monkeypatch.setattr(services.spots, 'datetime', FixedDatetime)
+    from app import create_app
+    c = create_app().test_client()
+    assert len(c.get('/tbspots?lastInterval=15').get_json()) == 4
+    for ext in ('', '-wal', '-shm'):
+        if os.path.exists(f'{db}{ext}'):
+            os.replace(f'{db}{ext}', f'{db}.v1-20261224{ext}')
+    assert c.get('/tbspots?lastInterval=15').get_json() == []        # gone: empty, not an error
+    assert c.get('/spots?lastInterval=15').get_json()['rows'] == []
+    write_spots(db, SPOTS[-1:])
+    assert [s['grid'] for s in c.get('/tbspots?lastInterval=15').get_json()] == ['DM79']
+    assert len(c.get('/spots?lastInterval=15').get_json()['rows']) == 1

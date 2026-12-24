@@ -4,7 +4,7 @@
 
 [sink]
 path = "/var/lib/sigmond/sink.db"
-poll_interval_sec = 5.0
+poll_interval_sec = 15.0
 batch_size = 2000
 start_at = "oldest"
 
@@ -15,7 +15,7 @@ ft4 = true
 
 [store]
 path = "/var/lib/frc/spots.db"
-retention_days = 30
+retention_days = 7
 
 [station]
 rx_callsign = ""

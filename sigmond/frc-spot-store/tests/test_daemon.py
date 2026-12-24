@@ -2,10 +2,11 @@
 
 import copy
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
-from frc_spot_store.config import DEFAULTS, deep_merge
+from frc_spot_store.config import DEFAULTS, deep_merge, load_config
 from frc_spot_store.daemon import Daemon
 from frc_spot_store.sink import SinkRow
 from frc_spot_store.store import SpotStore
@@ -46,9 +47,12 @@ class SqliteStore(SpotStore):
 
     @property
     def docs(self):
+        """Rows keyed as the old spot_key was: mode|slot|call|band."""
         self.conn.row_factory = sqlite3.Row
         try:
-            return {r['spot_key']: dict(r) for r in self.conn.execute('SELECT * FROM spots')}
+            return {f"{r['mode']}|{datetime.fromtimestamp(r['ts'], timezone.utc):%Y%m%dT%H%M%S}|"
+                    f"{r['callsign']}|{r['band']}": dict(r)
+                    for r in self.conn.execute('SELECT * FROM spots')}
         finally:
             self.conn.row_factory = None
 
@@ -144,3 +148,31 @@ def test_rebuilt_sink_resets_cursor(tmp_path):
     d._drain()
     assert d.counters['sink_reset'] == 1
     assert d.last_id == 2 and len(store.docs) == 2
+
+
+def test_defaults_seven_days_and_fifteen_second_poll(tmp_path):
+    cfg = load_config(tmp_path / 'absent.toml')
+    assert cfg['store']['retention_days'] == 7
+    assert cfg['sink']['poll_interval_sec'] == 15.0
+    old = tmp_path / 'old.toml'
+    old.write_text('[mongodb]\nretention_days = 3\n')
+    assert load_config(old)['store']['retention_days'] == 3
+
+
+def test_migrated_store_restarts_cursor_at_oldest_sink_row(tmp_path):
+    import os
+    from test_store import make_v1
+    path = tmp_path / 'frc' / 'spots.db'
+    make_v1(str(path)).close()
+    rows = [SinkRow(40, 'psk', FT8), SinkRow(41, 'wspr', wspr(-20)), SinkRow(42, 'wspr', wspr(-20, 'K1ABC'))]
+    cfg = deep_merge(DEFAULTS, {'state': {'dir': str(tmp_path)},
+                                'store': {'path': str(path)},
+                                'station': {'rx_callsign': 'W3USR/06'}})
+    d = Daemon(cfg)
+    d.sink = FakeSink(rows)
+    d.cursor.save(9999)           # the old store's cursor, far past the oldest row
+    assert d._connect_store()
+    assert d.last_id == 39 and d.cursor.load() == 39
+    d._drain()
+    assert d.store.count() == 3 and d.last_id == 42
+    assert any('.v1-' in p for p in os.listdir(path.parent))

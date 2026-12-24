@@ -14,7 +14,7 @@ import maidenhead
 from services.psws import spot_indicators, timestd_doppler
 from services.spacewx import spacewx
 from services.spots import (WINDOW_ERROR, fetch_spots_for_map, fetch_spots_for_table, parse_window,
-                           query_spots)
+                           spots_for_indicators)
 from utils.bands import frequency_to_band
 
 api_bp = Blueprint('api', __name__)
@@ -137,8 +137,7 @@ def psws():
         noise = {'available': False, 'reason': 'supervisor unavailable'}
     return jsonify({
         'timestd': timestd_doppler(),
-        'spots': spot_indicators(lambda minutes: query_spots(minutes, ('grid', 'frequency', 'date', 'time'),
-                                                                  as_dicts=True),
+        'spots': spot_indicators(spots_for_indicators,
                                  current_app.config['RECEIVER_GRIDSQUARE'],
                                  maidenhead.to_location, frequency_to_band),
         'noise': noise,
