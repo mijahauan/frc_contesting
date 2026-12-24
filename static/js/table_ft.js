@@ -90,7 +90,7 @@ function setLastUpdated() {
     persistTableState();
 
     try {
-      const res = await fetch(`/tbspots?lastInterval=${mins}`);
+      const res = await fetch(`tbspots?lastInterval=${mins}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       cachedSpots = decodeSpots(await res.json());
       renderTable();
