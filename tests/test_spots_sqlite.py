@@ -12,6 +12,9 @@ from frc_spot_store.store import SpotStore  # noqa: E402
 
 import services.spots  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(__file__))
+from compact import decode  # noqa: E402
+
 NOW = datetime(2026, 12, 25, 0, 5, 20, tzinfo=timezone.utc)
 
 # (callsign, UTC time, grid, MHz, mode, snr) — around midnight, so the window
@@ -70,7 +73,7 @@ TABLE_KEYS = {'id', 'band', 'grid', 'time', 'cq_zone', 'mode'}
 
 
 def test_map_window_crosses_midnight_in_order(client):
-    out = client.get('/spots?lastInterval=15').get_json()
+    out = decode(client.get('/spots?lastInterval=15').get_json())
     # Window starts at 23:50:00 (00:05:20 - 15 min, floored to the minute).
     assert [s['tx_sign'] for s in out] == ['K1AAA', 'G4BBB', 'K1CCC', 'K1DDD']
     assert [s['time'] for s in out] == ['261224 2350', '261224 2359', '261225 0000', '261225 0004']
@@ -78,10 +81,11 @@ def test_map_window_crosses_midnight_in_order(client):
     k1aaa, g4bbb, k1ccc = out[0], out[1], out[2]
     assert k1aaa['band'] == '40m' and k1aaa['mode'] == 'ft8' and k1aaa['frequency'] == 7.074
     assert k1aaa['snr'] == -5 and k1aaa['drift'] is None and k1aaa['power'] is None
-    assert k1aaa['sync'] is None and k1aaa['dt'] == -0.4
+    # dt and sync: no page reads them, so the compact answer leaves them out.
+    assert k1aaa['sync'] is None and k1aaa['dt'] is None
     assert k1aaa['rx_sign'] == 'W3USR/06'
     assert g4bbb['band'] == '20m' and g4bbb['snr'] == 3
-    assert k1ccc['band'] == '10m' and k1ccc['power'] == 23 and k1ccc['drift'] == 1 and k1ccc['sync'] == 0.25
+    assert k1ccc['band'] == '10m' and k1ccc['power'] == 23 and k1ccc['drift'] == 1
     import maidenhead
     assert (k1aaa['tx_lat'], k1aaa['tx_lon']) == pytest.approx(maidenhead.to_location('FN31pr'))
     assert (k1aaa['rx_lat'], k1aaa['rx_lon']) == pytest.approx(maidenhead.to_location('FN21ej'))
@@ -100,9 +104,9 @@ def test_table_window_and_shape(client):
 
 
 def test_window_edges_and_default(client):
-    assert len(client.get('/spots?lastInterval=1').get_json()) == 1           # 00:04 onward
-    assert len(client.get('/spots?lastInterval=16').get_json()) == 5          # 23:49 onward: K1EDG too
-    assert len(client.get('/spots').get_json()) == 4                          # default 15 min
+    assert len(client.get('/spots?lastInterval=1').get_json()['rows']) == 1   # 00:04 onward
+    assert len(client.get('/spots?lastInterval=16').get_json()['rows']) == 5  # 23:49 onward: K1EDG too
+    assert len(client.get('/spots').get_json()['rows']) == 4                  # default 15 min
     assert client.get('/tbspots?lastInterval=bogus').status_code == 400       # bad value: rejected
 
 
@@ -110,7 +114,7 @@ def test_missing_database_returns_empty(tmp_path, monkeypatch):
     monkeypatch.setenv('FRC_SPOTS_DB', str(tmp_path / 'absent.db'))
     from app import create_app
     c = create_app().test_client()
-    assert c.get('/spots?lastInterval=15').get_json() == []
+    assert c.get('/spots?lastInterval=15').get_json()['rows'] == []
     assert c.get('/tbspots?lastInterval=15').get_json() == []
 
 

@@ -9,10 +9,10 @@ is its only writer.  The dashboard opens it read-only, one connection per
 query, so gunicorn workers and threads never share a connection.
 """
 
+import json
 import os
 import re
 import sqlite3
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -24,6 +24,18 @@ from utils.bands import frequency_to_band
 
 
 MAX_WINDOW_MINUTES = 1440
+WINDOW_ERROR = 'lastInterval must be an integer from 1 to 1440'
+
+# The columns of the compact /spots answer: only what browser code reads
+# (map_ft.js, states.js, bands.js), plus id and ts for incremental fetches.
+MAP_FIELDS = ('id', 'ts', 'time', 'band', 'mode', 'frequency', 'snr', 'drift', 'power',
+              'tx_sign', 'tx_lat', 'tx_lon')
+_MAP_COLUMNS = ('id', 'ts', 'date', 'time', 'frequency', 'mode', 'snr', 'drift', 'power',
+                'callsign', 'grid')
+# Rows per chunk written to the socket: one write per row would cost a
+# system call per spot.
+_CHUNK_ROWS = 500
+_encode = json.JSONEncoder(separators=(',', ':')).encode
 
 
 def parse_window(last_interval):
@@ -33,59 +45,88 @@ def parse_window(last_interval):
     Raises ValueError unless it is a plain integer from 1 to 1440.
     """
     if not isinstance(last_interval, str) or not re.fullmatch(r'[0-9]{1,6}', last_interval):
-        raise ValueError('lastInterval must be an integer from 1 to 1440')
+        raise ValueError(WINDOW_ERROR)
     minutes = int(last_interval)
     if not 1 <= minutes <= MAX_WINDOW_MINUTES:
-        raise ValueError('lastInterval must be an integer from 1 to 1440')
+        raise ValueError(WINDOW_ERROR)
     return minutes
 
 
-def _build_time_query(last_interval):
+def _window_start(last_interval):
     """
-    Build an SQL time-range filter.
+    The start of the last N minutes, as epoch seconds.
 
-    Matches rows within the last N minutes.  The threshold is floored to the
-    minute, so the window matches the one the YYMMDD date / HHMM time strings
-    give (a spot at 12:34:50 counts as 1234).
-
-    Args:
-        last_interval: Number of minutes to look back (int or string, 1..1440).
-
-    Returns:
-        tuple: (SQL WHERE clause, parameters).
+    The start is floored to the minute, so the window matches the one the
+    YYMMDD date / HHMM time strings give (a spot at 12:34:50 counts as 1234).
 
     Raises:
         ValueError: the window is not an integer from 1 to 1440.
     """
     minutes = parse_window(str(last_interval))
     threshold = datetime.now(timezone.utc) - timedelta(minutes=minutes)
-    threshold = threshold.replace(second=0, microsecond=0)
-    return " WHERE ts >= ?", (int(threshold.timestamp()),)
+    return int(threshold.replace(second=0, microsecond=0).timestamp())
 
 
-def query_spots(last_interval, columns="*"):
-    """
-    Spots within the last N minutes, newest first, as dicts.
-
-    Returns an empty list while the database or its table does not exist yet
-    (frc-spot-store creates both on its first start), as an empty MongoDB
-    collection did.  Other database errors propagate.
-    """
-    path = current_app.config['SPOTS_DB']
+def _connect(path):
+    """A read-only connection, or None while the database does not exist yet."""
     if not os.path.exists(path):
-        return []
-    where, params = _build_time_query(last_interval)
-    con = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
-    con.row_factory = sqlite3.Row
-    with closing(con):
-        try:
-            rows = con.execute(f"SELECT {columns} FROM spots{where} ORDER BY ts DESC, id DESC",
-                               params).fetchall()
-        except sqlite3.OperationalError as e:
-            if 'no such table' in str(e):
-                return []
-            raise
-    return [dict(r) for r in rows]
+        return None
+    return sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
+
+
+def _execute(con, sql, params):
+    """
+    A cursor over the query, or an empty iterator while the spots table does
+    not exist yet (frc-spot-store creates it on its first start).  Other
+    database errors propagate.
+    """
+    try:
+        return con.execute(sql, params)
+    except sqlite3.OperationalError as e:
+        if 'no such table' in str(e):
+            return iter(())
+        raise
+
+
+def _window_sql(columns):
+    """The window query over the named columns, oldest first; one parameter, the window start."""
+    return f"SELECT {', '.join(columns)} FROM spots WHERE ts >= ? ORDER BY ts, id"
+
+
+def _dict_row(cursor, row):
+    return {d[0]: v for d, v in zip(cursor.description, row)}
+
+
+def query_spots(last_interval, columns, as_dicts=False):
+    """
+    Spots within the last N minutes, oldest first (ts, then id).
+
+    Returns an iterator over the columns (a sequence of names), as tuples,
+    or as dicts when as_dicts is set.  It reads the cursor row by row and
+    never holds the whole window; the connection stays open until the
+    iterator ends or is closed.  The iterator yields nothing while the database or its table does
+    not exist yet, as an empty MongoDB collection did.
+
+    query_spots reads the window and the database path at once, from the
+    request, so the iterator may run after the request context ends.
+
+    Raises:
+        ValueError: the window is not an integer from 1 to 1440.
+    """
+    return _iter_rows(current_app.config['SPOTS_DB'], _window_sql(columns),
+                      (_window_start(last_interval),), as_dicts)
+
+
+def _iter_rows(path, sql, params, as_dicts):
+    con = _connect(path)
+    if con is None:
+        return
+    try:
+        if as_dicts:
+            con.row_factory = _dict_row
+        yield from _execute(con, sql, params)
+    finally:
+        con.close()
 
 
 def fetch_spots_for_table(last_interval=15):
@@ -110,12 +151,8 @@ def fetch_spots_for_table(last_interval=15):
     """
     cq_zones = current_app.config['CQ_ZONES']
 
-    # Fetch and sort spots (newest first), then reverse for chronological order
-    docs = query_spots(last_interval)
-    docs.reverse()
-
-    # Receiver location from configured grid square
-    rxlat, rxlon = maidenhead.to_location(current_app.config['RECEIVER_GRIDSQUARE'])
+    # Spots in chronological order
+    docs = query_spots(last_interval, ('id', 'grid', 'frequency', 'date', 'time', 'mode'), as_dicts=True)
 
     results = []
     for doc in docs:
@@ -140,70 +177,75 @@ def fetch_spots_for_table(last_interval=15):
 
 def fetch_spots_for_map(last_interval=15):
     """
-    Fetch WSPR/FT8/FT4 spots for map display with full propagation details.
+    The /spots answer for the map, States and Bands pages, as an iterator of
+    JSON text chunks to stream:
 
-    Retrieves recent spots from the spots database and returns complete data for map visualization,
-    including both transmitter and receiver coordinates, signal quality metrics,
-    and propagation path information.
+        {"v": 1, "rx": {"sign", "lat", "lon"}, "fields": MAP_FIELDS,
+         "rows": [[...], ...], "last_id": <int>, "window_start": <epoch s>}
 
-    Args:
-        last_interval (int): Number of minutes to look back from current time (default: 15)
+    One row per spot, oldest first, values in MAP_FIELDS order:
+        - id, ts: row id and epoch seconds
+        - time: "YYMMDD HHMM"
+        - band, mode, frequency (MHz), snr (dB), drift (Hz/min), power (dBm;
+          WSPR only, None otherwise)
+        - tx_sign, tx_lat, tx_lon: transmitter call and grid centre; a
+          malformed grid gives 0, 0, as before
 
-    Returns:
-        list[dict]: List of spot dictionaries containing:
-            - tx_sign: Transmitter callsign
-            - tx_lat, tx_lon: Transmitter coordinates (decimal degrees)
-            - rx_sign: Receiver callsign
-            - rx_lat, rx_lon: Receiver coordinates (decimal degrees)
-            - frequency: Frequency in MHz
-            - band: Amateur radio band
-            - mode: Digital mode (wspr/ft8/ft4)
-            - snr: Signal-to-noise ratio in dB
-            - drift: Frequency drift in Hz/minute
-            - power: Transmit power in dBm (WSPR only; may be absent for older
-              documents ingested before storedb.py captured this field)
-            - dt: Decode time offset in seconds (WSPR only)
-            - sync: Decoder sync quality metric (WSPR only)
-            - time: Timestamp in "YYMMDD HHMM" format
+    rx carries the receiver once for the whole answer: its callsign as the
+    spots record it (the configured one when the window holds no spots) and
+    the centre of the configured grid square.  last_id is the largest row id
+    sent (0 when none).  static/js/spotfeed.js decodeSpots() turns this back
+    into the objects the pages read.
 
-    Notes:
-        - Invalid grid squares default to 0,0 coordinates (equator/prime meridian)
-        - Client-side filtering handles band/country/zone filtering
-        - power/dt/sync are None for documents stored before this field set
-          was added to storedb.py's parser
+    The old answer's dt and sync went unread by every page, so the compact
+    answer leaves them out.
+
+    Raises:
+        ValueError: the window is not an integer from 1 to 1440.
     """
-    # Fetch and sort spots (newest first), then reverse for chronological order
-    docs = query_spots(last_interval)
-    docs.reverse()
-
-    # Receiver location from configured grid square
+    start = _window_start(last_interval)
     rxlat, rxlon = maidenhead.to_location(current_app.config['RECEIVER_GRIDSQUARE'])
+    return _map_chunks(current_app.config['SPOTS_DB'], start,
+                       current_app.config.get('RECEIVER_CALLSIGN'), rxlat, rxlon)
 
-    results = []
-    for doc in docs:
-        # Attempt to convert transmitter grid to coordinates
-        try:
-            txlat, txlon = maidenhead.to_location(doc.get("grid"))
-        except Exception:
-            # Invalid grid square, use default coordinates (ocean/null island)
-            txlat, txlon = 0, 0
 
-        results.append({
-            "drift": doc.get("drift"),
-            "frequency": doc.get("frequency"),
-            "band": frequency_to_band(doc.get("frequency")),
-            "mode": doc.get("mode"),
-            "rx_lat": rxlat,
-            "rx_lon": rxlon,
-            "rx_sign": doc.get('rx_callsign'),
-            "snr": doc.get("snr"),
-            "power": doc.get("power"),
-            "dt": doc.get("dt"),
-            "sync": doc.get("sync"),
-            "time": f"{doc.get('date')} {doc.get('time')}",
-            "tx_lat": txlat,
-            "tx_lon": txlon,
-            "tx_sign": doc.get('callsign'),
-        })
-
-    return results
+def _map_chunks(path, start, rx_sign, rxlat, rxlon):
+    con = _connect(path)
+    try:
+        if con is not None:
+            # The receiver callsign of the newest spot: one index seek.
+            for (sign,) in _execute(con, "SELECT rx_callsign FROM spots WHERE ts >= ? "
+                                         "ORDER BY ts DESC, id DESC LIMIT 1", (start,)):
+                rx_sign = sign
+        yield ('{"v":1,"rx":' + _encode({'sign': rx_sign, 'lat': rxlat, 'lon': rxlon})
+               + ',"fields":' + _encode(MAP_FIELDS) + ',"rows":[')
+        last_id = 0
+        if con is not None:
+            rows = _execute(con, _window_sql(_MAP_COLUMNS), (start,))
+            # A window holds few distinct grids and frequencies: convert each once.
+            where, band_of = {}, {}
+            buf, sep = [], ''
+            for id_, ts, date, hhmm, freq, mode, snr, drift, power, call, grid in rows:
+                loc = where.get(grid)
+                if loc is None:
+                    try:
+                        loc = maidenhead.to_location(grid)
+                    except Exception:
+                        loc = (0, 0)        # invalid grid square: null island, as before
+                    where[grid] = loc
+                band = band_of.get(freq)
+                if band is None:
+                    band = band_of[freq] = frequency_to_band(freq)
+                if id_ > last_id:
+                    last_id = id_
+                buf.append(_encode((id_, ts, f"{date} {hhmm}", band, mode, freq, snr, drift, power,
+                                    call, loc[0], loc[1])))
+                if len(buf) >= _CHUNK_ROWS:
+                    yield sep + ','.join(buf)
+                    buf, sep = [], ','
+            if buf:
+                yield sep + ','.join(buf)
+        yield f'],"last_id":{last_id},"window_start":{start}}}'
+    finally:
+        if con is not None:
+            con.close()

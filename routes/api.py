@@ -7,18 +7,29 @@ consumed by the frontend JavaScript (map_ft.js, table_ft.js).
 
 import time
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
 import maidenhead
 
 from services.psws import spot_indicators, timestd_doppler
 from services.spacewx import spacewx
-from services.spots import fetch_spots_for_map, fetch_spots_for_table, parse_window, query_spots
+from services.spots import (WINDOW_ERROR, fetch_spots_for_map, fetch_spots_for_table, parse_window,
+                           query_spots)
 from utils.bands import frequency_to_band
 
 api_bp = Blueprint('api', __name__)
 
-WINDOW_ERROR = 'lastInterval must be an integer from 1 to 1440'
+
+def _window():
+    """The lastInterval query parameter (default 15) as minutes, or None if invalid."""
+    try:
+        return parse_window(request.args.get('lastInterval', '15'))
+    except ValueError:
+        return None
+
+
+def _bad_window():
+    return jsonify(error=WINDOW_ERROR), 400
 
 
 @api_bp.route('/config')
@@ -48,21 +59,18 @@ def spots():
         lastInterval (str): Minutes to look back (default: "15")
 
     Returns:
-        JSON: Array of spot objects with full TX/RX details, including
-        signal metrics (snr, drift, power, dt, sync) — see
-        services.spots.fetch_spots_for_map for the full field list.
+        JSON, streamed: the compact answer {"v", "rx", "fields", "rows",
+        "last_id", "window_start"} — see services.spots.fetch_spots_for_map.
+        The browser decodes it with decodeSpots() in static/js/spotfeed.js.
 
     Example:
         GET /spots?lastInterval=30
         Returns spots from the last 30 minutes
     """
-    last_interval = request.args.get('lastInterval', '15')
-    try:
-        parse_window(last_interval)
-    except ValueError:
-        return jsonify(error=WINDOW_ERROR), 400
-    data = fetch_spots_for_map(last_interval=last_interval)
-    return jsonify(data)
+    minutes = _window()
+    if minutes is None:
+        return _bad_window()
+    return Response(fetch_spots_for_map(minutes), mimetype='application/json')
 
 
 @api_bp.route('/tbspots')
@@ -83,12 +91,10 @@ def tbspots():
         GET /tbspots?lastInterval=15
         Returns spots from the last 15 minutes formatted for table view
     """
-    last_interval = request.args.get('lastInterval', '15')
-    try:
-        parse_window(last_interval)
-    except ValueError:
-        return jsonify(error=WINDOW_ERROR), 400
-    data = fetch_spots_for_table(last_interval=last_interval)
+    minutes = _window()
+    if minutes is None:
+        return _bad_window()
+    data = fetch_spots_for_table(last_interval=minutes)
     return jsonify(data)
 
 
@@ -131,7 +137,8 @@ def psws():
         noise = {'available': False, 'reason': 'supervisor unavailable'}
     return jsonify({
         'timestd': timestd_doppler(),
-        'spots': spot_indicators(lambda minutes: query_spots(minutes, 'grid, frequency, date, time'),
+        'spots': spot_indicators(lambda minutes: query_spots(minutes, ('grid', 'frequency', 'date', 'time'),
+                                                                  as_dicts=True),
                                  current_app.config['RECEIVER_GRIDSQUARE'],
                                  maidenhead.to_location, frequency_to_band),
         'noise': noise,

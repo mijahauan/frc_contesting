@@ -484,9 +484,9 @@ async function fetchSpots() {
   const lastInterval = document.getElementById("lastInterval").value || CONFIG.defaults.lastInterval;
 
   try {
-    const res = await fetch(`/spots?lastInterval=${lastInterval}`);
+    const res = await fetch(`spots?lastInterval=${lastInterval}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const spots = await res.json();
+    const spots = decodeSpots(await res.json());
 
     // Build the complete new record set first; the old symbols stay on the
     // map until the new layer is ready, so a refresh never blanks it (#68).

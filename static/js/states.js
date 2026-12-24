@@ -167,9 +167,9 @@ async function fetchSpots() {
   persist();
   const mins = Number(document.getElementById("lastInterval").value) || CONFIG.defaults.lastInterval;
   try {
-    const res = await fetch(`/spots?lastInterval=${mins}`);
+    const res = await fetch(`spots?lastInterval=${mins}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    cachedSpots = (await res.json()).filter(s =>
+    cachedSpots = decodeSpots(await res.json()).filter(s =>
       Number.isFinite(s.tx_lat) && Number.isFinite(s.tx_lon) && !(s.tx_lat === 0 && s.tx_lon === 0));
     render();
     setStatus("connected", "Connected");
