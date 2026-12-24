@@ -1,11 +1,19 @@
 """
 Spot data fetching and processing for the HamSCI Dashboard.
 
-Handles MongoDB queries for WSPR/FT8/FT4 spots and transforms
-raw database documents into structured data for the API responses.
+Handles SQLite queries for WSPR/FT8/FT4 spots and transforms
+raw database rows into structured data for the API responses.
+
+The spots database belongs to frc-spot-store (sigmond/frc-spot-store), which
+is its only writer.  The dashboard opens it read-only, one connection per
+query, so gunicorn workers and threads never share a connection.
 """
 
-from datetime import datetime, timedelta
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 import maidenhead
 from flask import current_app
@@ -16,37 +24,58 @@ from utils.bands import frequency_to_band
 
 def _build_time_query(last_interval):
     """
-    Build a MongoDB time-range query.
+    Build an SQL time-range filter.
 
-    Constructs a query filter that matches documents within the last N minutes,
-    using the database's YYMMDD date and HHMM time string format.
+    Matches rows within the last N minutes.  The threshold is floored to the
+    minute, so the window matches the one the YYMMDD date / HHMM time strings
+    give (a spot at 12:34:50 counts as 1234).
 
     Args:
         last_interval: Number of minutes to look back (as int or string).
 
     Returns:
-        dict: MongoDB query filter, or empty dict on error.
+        tuple: (SQL WHERE clause, parameters), or ("", ()) on error, which
+        matches every row.
     """
     try:
         minutes = int(last_interval)
-        threshold = datetime.utcnow() - timedelta(minutes=minutes)
-        # Convert threshold to database format: YYMMDD and HHMM strings
-        threshold_date = f"{threshold.year % 100:02d}{threshold.month:02d}{threshold.day:02d}"
-        threshold_time = f"{threshold.hour:02d}{threshold.minute:02d}"
-        # Query for documents with date > threshold OR (date == threshold AND time >= threshold)
-        return {"$or": [
-            {"date": {"$gt": threshold_date}},
-            {"date": threshold_date, "time": {"$gte": threshold_time}}
-        ]}
-    except (ValueError, TypeError):
-        return {}
+        threshold = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        threshold = threshold.replace(second=0, microsecond=0)
+        return " WHERE ts >= ?", (int(threshold.timestamp()),)
+    except (ValueError, TypeError, OverflowError):
+        return "", ()
+
+
+def query_spots(last_interval, columns="*"):
+    """
+    Spots within the last N minutes, newest first, as dicts.
+
+    Returns an empty list while the database or its table does not exist yet
+    (frc-spot-store creates both on its first start), as an empty MongoDB
+    collection did.  Other database errors propagate.
+    """
+    path = current_app.config['SPOTS_DB']
+    if not os.path.exists(path):
+        return []
+    where, params = _build_time_query(last_interval)
+    con = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    with closing(con):
+        try:
+            rows = con.execute(f"SELECT {columns} FROM spots{where} ORDER BY ts DESC, id DESC",
+                               params).fetchall()
+        except sqlite3.OperationalError as e:
+            if 'no such table' in str(e):
+                return []
+            raise
+    return [dict(r) for r in rows]
 
 
 def fetch_spots_for_table(last_interval=15):
     """
     Fetch WSPR/FT8/FT4 spots for table display with regional aggregation.
 
-    Retrieves recent spots from MongoDB and returns simplified data optimized
+    Retrieves recent spots from the spots database and returns simplified data optimized
     for the table view, which groups spots by geographic region and band.
     Includes CQ zone information for regional classification.
 
@@ -55,19 +84,17 @@ def fetch_spots_for_table(last_interval=15):
 
     Returns:
         list[dict]: List of spot dictionaries containing:
-            - id: Document ID
+            - id: Row ID, prefixed with "$"
             - band: Amateur radio band (e.g., "20m")
             - grid: Maidenhead grid square (6-character)
             - time: Timestamp in "YYMMDD HHMM" format
             - cq_zone: CQ zone number (1-40)
             - mode: Digital mode ("wspr", "ft8", or "ft4")
     """
-    collection = current_app.config['SPOTS_COLLECTION']
     cq_zones = current_app.config['CQ_ZONES']
-    query = _build_time_query(last_interval)
 
     # Fetch and sort spots (newest first), then reverse for chronological order
-    docs = list(collection.find(query).sort([("date", -1), ("time", -1)]))
+    docs = query_spots(last_interval)
     docs.reverse()
 
     # Receiver location from configured grid square
@@ -83,7 +110,7 @@ def fetch_spots_for_table(last_interval=15):
         band = frequency_to_band(doc.get('frequency'))
 
         results.append({
-            "id": f"${doc.get('_id')}",
+            "id": f"${doc.get('id')}",
             "band": band,
             "grid": f"{doc.get('grid')}",
             "time": f"{doc.get('date')} {doc.get('time')}",
@@ -98,7 +125,7 @@ def fetch_spots_for_map(last_interval=15):
     """
     Fetch WSPR/FT8/FT4 spots for map display with full propagation details.
 
-    Retrieves recent spots from MongoDB and returns complete data for map visualization,
+    Retrieves recent spots from the spots database and returns complete data for map visualization,
     including both transmitter and receiver coordinates, signal quality metrics,
     and propagation path information.
 
@@ -128,11 +155,8 @@ def fetch_spots_for_map(last_interval=15):
         - power/dt/sync are None for documents stored before this field set
           was added to storedb.py's parser
     """
-    collection = current_app.config['SPOTS_COLLECTION']
-    query = _build_time_query(last_interval)
-
     # Fetch and sort spots (newest first), then reverse for chronological order
-    docs = list(collection.find(query).sort([("date", -1), ("time", -1)]))
+    docs = query_spots(last_interval)
     docs.reverse()
 
     # Receiver location from configured grid square

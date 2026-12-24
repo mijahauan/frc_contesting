@@ -9,7 +9,7 @@ the ionosphere, with no internet (the offline counterpart of spacewx.py).
   are short, indexed (channel, timestamp_utc) and cached, so they never hold
   a long transaction on hf-timestd's (very large) database.
 * Spot-derived indicators: per band, the spot count and the farthest
-  transmitter per 15 minutes, from the spots already in MongoDB.  A crude
+  transmitter per 15 minutes, from the spots already in the spots database.  A crude
   "highest open band" / skip-distance view.
 * Per-band noise floor: kept by the frc-dashboard supervisor while the
   waterfall channels run (see sigmond/frc-dashboard waterfall.py); relayed
@@ -139,12 +139,16 @@ def _distance_km(a, b) -> float:
     return 2 * 6371.0088 * math.asin(min(1.0, math.sqrt(h)))
 
 
-def spot_indicators(collection, rx_grid: str, to_location, band_of, time_query) -> dict:
-    """Per band and 15-min bin over the last SPOT_HOURS: spot count and farthest TX (km)."""
+def spot_indicators(fetch_spots, rx_grid: str, to_location, band_of) -> dict:
+    """Per band and 15-min bin over the last SPOT_HOURS: spot count and farthest TX (km).
+
+    fetch_spots(minutes) returns the spots of the last `minutes` as dicts
+    with at least grid, frequency, date and time.
+    """
     def run():
         try:
             return _spot_bins()
-        except Exception as e:                  # MongoDB down: hide only this part
+        except Exception as e:                  # spots database unreadable: hide only this part
             return {'available': False, 'reason': f'{type(e).__name__}'}
 
     def _spot_bins():
@@ -152,7 +156,7 @@ def spot_indicators(collection, rx_grid: str, to_location, band_of, time_query) 
             rx = to_location(rx_grid)
         except Exception:
             return {'available': False}
-        docs = collection.find(time_query(SPOT_HOURS * 60), {'grid': 1, 'frequency': 1, 'date': 1, 'time': 1, '_id': 0})
+        docs = fetch_spots(SPOT_HOURS * 60)
         grid_cache: dict = {}
         out = defaultdict(lambda: defaultdict(lambda: [0, 0.0]))
         for d in docs:

@@ -1,0 +1,126 @@
+"""services/spots.py on the SQLite spots database: /spots and /tbspots windows, order and JSON shape."""
+import os
+import sys
+from datetime import datetime, timezone
+
+import pytest
+
+ROOT = os.path.join(os.path.dirname(__file__), '..')
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'sigmond', 'frc-spot-store', 'src'))
+from frc_spot_store.store import SpotStore  # noqa: E402
+
+import services.spots  # noqa: E402
+
+NOW = datetime(2026, 12, 25, 0, 5, 20, tzinfo=timezone.utc)
+
+# (callsign, UTC time, grid, MHz, mode, snr) — around midnight, so the window
+# crosses a date change (261224 → 261225).
+SPOTS = [
+    ('K1OLD', datetime(2026, 12, 24, 22, 0, 0, tzinfo=timezone.utc), 'FN42', 14.0956, 'wspr', -20),
+    ('K1EDG', datetime(2026, 12, 24, 23, 49, 59, tzinfo=timezone.utc), 'FN31', 7.0740, 'ft8', None),
+    ('K1AAA', datetime(2026, 12, 24, 23, 50, 0, tzinfo=timezone.utc), 'FN31pr', 7.0740, 'ft8', -5),
+    ('G4BBB', datetime(2026, 12, 24, 23, 59, 45, tzinfo=timezone.utc), 'IO91wm', 14.0800, 'ft4', 3),
+    ('K1CCC', datetime(2026, 12, 25, 0, 0, 0, tzinfo=timezone.utc), 'EM12', 28.0746, 'wspr', -12),
+    ('K1DDD', datetime(2026, 12, 25, 0, 4, 30, tzinfo=timezone.utc), 'DM79', 3.5730, 'ft8', -18),
+]
+
+
+class FixedDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz else NOW.replace(tzinfo=None)
+
+
+def write_spots(path, rows):
+    store = SpotStore(str(path), retention_days=0)
+    store.ensure_indexes()
+    docs = []
+    for call, ts, grid, mhz, mode, snr in rows:
+        docs.append({
+            'callsign': call, 'rx_callsign': 'W3USR/06', 'grid': grid, 'frequency': mhz,
+            'band': 'x', 'mode': mode, 'date': ts.strftime('%y%m%d'), 'time': ts.strftime('%H%M'),
+            'ts': ts, 'snr': snr, 'drift': 1 if mode == 'wspr' else None,
+            'power': 23 if mode == 'wspr' else None, 'dt': -0.4,
+            'sync': 0.25 if mode == 'wspr' else None, 'jobtype': None,
+            'spot_key': f'{mode}|{ts:%Y%m%dT%H%M%S}|{call}',
+        })
+    # Insert out of time order: the API must still sort by time.
+    store.write(docs[::-1])
+    store.close()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    db = tmp_path / 'spots.db'
+    write_spots(db, SPOTS)
+    monkeypatch.setenv('FRC_SPOTS_DB', str(db))
+    monkeypatch.setenv('RECEIVER_GRIDSQUARE', 'FN21ej')
+    monkeypatch.setenv('RECEIVER_CALLSIGN', 'W3USR/06')
+    monkeypatch.setattr(services.spots, 'datetime', FixedDatetime)
+    from app import create_app
+    app = create_app()
+    app.config['TESTING'] = True
+    return app.test_client()
+
+
+MAP_KEYS = {'drift', 'frequency', 'band', 'mode', 'rx_lat', 'rx_lon', 'rx_sign', 'snr',
+            'power', 'dt', 'sync', 'time', 'tx_lat', 'tx_lon', 'tx_sign'}
+TABLE_KEYS = {'id', 'band', 'grid', 'time', 'cq_zone', 'mode'}
+
+
+def test_map_window_crosses_midnight_in_order(client):
+    out = client.get('/spots?lastInterval=15').get_json()
+    # Window starts at 23:50:00 (00:05:20 - 15 min, floored to the minute).
+    assert [s['tx_sign'] for s in out] == ['K1AAA', 'G4BBB', 'K1CCC', 'K1DDD']
+    assert [s['time'] for s in out] == ['261224 2350', '261224 2359', '261225 0000', '261225 0004']
+    assert all(set(s) == MAP_KEYS for s in out)
+    k1aaa, g4bbb, k1ccc = out[0], out[1], out[2]
+    assert k1aaa['band'] == '40m' and k1aaa['mode'] == 'ft8' and k1aaa['frequency'] == 7.074
+    assert k1aaa['snr'] == -5 and k1aaa['drift'] is None and k1aaa['power'] is None
+    assert k1aaa['sync'] is None and k1aaa['dt'] == -0.4
+    assert k1aaa['rx_sign'] == 'W3USR/06'
+    assert g4bbb['band'] == '20m' and g4bbb['snr'] == 3
+    assert k1ccc['band'] == '10m' and k1ccc['power'] == 23 and k1ccc['drift'] == 1 and k1ccc['sync'] == 0.25
+    import maidenhead
+    assert (k1aaa['tx_lat'], k1aaa['tx_lon']) == pytest.approx(maidenhead.to_location('FN31pr'))
+    assert (k1aaa['rx_lat'], k1aaa['rx_lon']) == pytest.approx(maidenhead.to_location('FN21ej'))
+
+
+def test_table_window_and_shape(client):
+    out = client.get('/tbspots?lastInterval=15').get_json()
+    assert [s['grid'] for s in out] == ['FN31pr', 'IO91wm', 'EM12', 'DM79']
+    assert [s['time'] for s in out] == ['261224 2350', '261224 2359', '261225 0000', '261225 0004']
+    assert all(set(s) == TABLE_KEYS for s in out)
+    assert all(s['id'].startswith('$') and s['id'][1:].isdigit() for s in out)
+    assert len({s['id'] for s in out}) == 4
+    assert [s['mode'] for s in out] == ['ft8', 'ft4', 'wspr', 'ft8']
+    assert [s['band'] for s in out] == ['40m', '20m', '10m', '80m']
+    assert all(isinstance(s['cq_zone'], int) for s in out)
+
+
+def test_window_edges_and_default(client):
+    assert len(client.get('/spots?lastInterval=1').get_json()) == 1           # 00:04 onward
+    assert len(client.get('/spots?lastInterval=16').get_json()) == 5          # 23:49 onward: K1EDG too
+    assert len(client.get('/spots').get_json()) == 4                          # default 15 min
+    every = client.get('/tbspots?lastInterval=bogus').get_json()             # bad value: no filter
+    assert [s['grid'] for s in every][:2] == ['FN42', 'FN31']
+
+
+def test_missing_database_returns_empty(tmp_path, monkeypatch):
+    monkeypatch.setenv('FRC_SPOTS_DB', str(tmp_path / 'absent.db'))
+    from app import create_app
+    c = create_app().test_client()
+    assert c.get('/spots?lastInterval=15').get_json() == []
+    assert c.get('/tbspots?lastInterval=15').get_json() == []
+
+
+def test_psws_spot_indicators_read_sqlite(client):
+    from services import psws
+    psws._cache.clear()
+    spots = client.get('/api/psws').get_json()['spots']
+    psws._cache.clear()
+    assert spots['available'] and spots['bin_sec'] == 900
+    # All six spots are inside the 6-hour window; one per band except 40 m (two).
+    counts = {b: sum(n for _, n, _ in bins) for b, bins in spots['bands'].items()}
+    assert counts == {'20m': 2, '40m': 2, '10m': 1, '80m': 1}

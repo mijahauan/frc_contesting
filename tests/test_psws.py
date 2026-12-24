@@ -55,14 +55,6 @@ def test_doppler_series_latest_and_disturbed(tmp_path):
     assert 150 <= len(by[(10.0, 'WWV')]['series']) <= 190                  # 2-min bins over 6 h
 
 
-class FakeCollection:
-    def __init__(self, docs):
-        self.docs = docs
-
-    def find(self, query, projection):
-        return iter(self.docs)
-
-
 def test_spot_indicators_count_and_farthest():
     psws._cache.clear()
     now = datetime.now(timezone.utc)
@@ -78,8 +70,8 @@ def test_spot_indicators_count_and_farthest():
         if g == 'bad':
             raise ValueError('bad grid')
         return maidenhead.to_location(g)
-    out = psws.spot_indicators(FakeCollection(docs), 'FN21ej', to_loc,
-                               lambda f: '20m' if 14 <= f < 14.35 else 'Unknown', lambda mins: {})
+    out = psws.spot_indicators(lambda mins: iter(docs), 'FN21ej', to_loc,
+                               lambda f: '20m' if 14 <= f < 14.35 else 'Unknown')
     assert out['available']
     t, n, km = out['bands']['20m'][-1]
     assert n == 2 and 5400 < km < 5800 and abs(t - time.time()) < 900
