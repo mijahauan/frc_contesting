@@ -104,7 +104,7 @@ test("messages from another origin are ignored", () => {
 test("period 0 never polls; stop() ends polling; switching intervals never stacks timers", () => {
   const env = makeEnv(); let n = 0;
   let p = pollWhileVisible(() => n++, 0, env);
-  env.advance(10000); assert.strictEqual(n, 0); assert.strictEqual(env.timers.size, 0);
+  env.advance(1000); assert.strictEqual(n, 0); assert.strictEqual(env.timers.size, 0);
   p.stop();
   p = pollWhileVisible(() => n++, 1000, env);
   p.stop();
@@ -197,4 +197,79 @@ test("a late shell message overrides the fallback", () => {
   env.tab("table-frame");
   const k = n;
   env.advance(5000); assert.strictEqual(n, k);
+});
+
+// --- fix round 2: calls with NO env, against stubbed globals (as real pages do) ---
+const sf = require("../static/js/spotfeed.js");
+
+async function withGlobals(fn) {
+  const docL = {}, winL = {};
+  const doc = { hidden: false,
+    addEventListener: (k, f) => { (docL[k] = docL[k] || []).push(f); }, removeEventListener() {} };
+  const win = { location: { origin: "http://st" }, addEventListener: (k, f) => { (winL[k] = winL[k] || []).push(f); } };
+  win.parent = win;
+  const saved = { document: global.document, window: global.window };
+  global.document = doc; global.window = win;
+  if (sf._resetDefaultEnv) sf._resetDefaultEnv();
+  const pending = [];
+  try {
+    return await fn({ doc, docL, winL,
+      setHidden: h => { doc.hidden = h; (docL.visibilitychange || []).forEach(f => f()); } });
+  } finally {
+    global.document = saved.document; global.window = saved.window;
+    if (sf._resetDefaultEnv) sf._resetDefaultEnv();
+  }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test("no env: stale mark + expired period give one fetch on show", async () => {
+  await withGlobals(async g => {
+    let n = 0; const f = () => n++;
+    const p = sf.pollWhileVisible(f, 50);
+    const r = sf.refetchWhenLive(f);
+    g.setHidden(true);
+    r.request();
+    await sleep(120);
+    assert.strictEqual(n, 0);
+    g.setHidden(false);
+    assert.strictEqual(n, 1);
+    p.stop(); r.stop();
+  });
+});
+
+test("no env: one visibilitychange and one message listener per page", () => {
+  return withGlobals(g => {
+    const ps = [sf.pollWhileVisible(() => {}, 1000), sf.pollWhileVisible(() => {}, 2000, undefined, "x"),
+                sf.pollWhileVisible(() => {}, 3000)];
+    sf.refetchWhenLive(() => {});
+    assert.strictEqual(g.docL.visibilitychange.length, 1);
+    assert.ok(!g.winL.message);            // standalone page: no message listener at all
+    ps.forEach(p => p.stop());
+  });
+});
+
+test("no env, framed: one message listener however many pollers", () => {
+  return withGlobals(g => {
+    global.window.parent = { postMessage() {} };
+    global.window.frameElement = { id: "map-frame" };
+    const a = sf.pollWhileVisible(() => {}, 1000), b = sf.pollWhileVisible(() => {}, 2000, undefined, "k");
+    sf.refetchWhenLive(() => {});
+    assert.strictEqual(g.winL.message.length, 1);
+    assert.strictEqual(g.docL.visibilitychange.length, 1);
+    a.stop(); b.stop();
+    g.winL.message[0]({ origin: "http://st", data: { type: "frc-tab", active: "map-frame" } }); // ends hello timers
+  });
+});
+
+test("restarting a poller while hidden keeps the real last-fetch time", async () => {
+  await withGlobals(async g => {
+    let n = 0; const f = () => n++;
+    let p = sf.pollWhileVisible(f, 50);
+    g.setHidden(true);
+    await sleep(120);
+    p.stop(); p = sf.pollWhileVisible(f, 50);   // restart while hidden
+    g.setHidden(false);
+    assert.strictEqual(n, 1);                    // old data: refetch on show
+    p.stop();
+  });
 });

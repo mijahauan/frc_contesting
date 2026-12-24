@@ -171,11 +171,15 @@ function minuteOf(label) {
  *
  * env is for tests; pages use the defaults.
  */
+// One default env per page, so every call without env shares one activity
+// (listeners, hello timers, fetch records).
+let _defaultEnv = null;
 function pageEnv(env) {
   if (env) return env;
-  return { document, window, setTimeout: (f, ms) => setTimeout(f, ms),
-           clearTimeout: t => clearTimeout(t), now: () => Date.now() };
+  return _defaultEnv || (_defaultEnv = { document, window, setTimeout: (f, ms) => setTimeout(f, ms),
+    clearTimeout: t => clearTimeout(t), now: () => Date.now() });
 }
+function _resetDefaultEnv() { _defaultEnv = null; }   // for tests
 
 const _activities = new WeakMap();
 const HELLO_FALLBACK_MS = 2000;     // no shell answer by then: count as active
@@ -243,7 +247,6 @@ function pollWhileVisible(fn, periodMs, env, key) {
   key = key || "spots";
   const act = pageActivity(env);
   const rec = act.last(key, env.now());
-  rec.at = env.now();                 // starting (or restarting) a poll: the page is fresh
   let timer = null, stopped = false;
   const clear = () => { if (timer !== null) { env.clearTimeout(timer); timer = null; } };
   const run = () => { act.mark(key); fn(); };
@@ -286,4 +289,4 @@ function refetchWhenLive(fn, env, key) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = { decodeSpots, SPOT_KEYS, SpotFeed, pollWhileVisible, refetchWhenLive };
+if (typeof module !== "undefined") module.exports = { decodeSpots, SPOT_KEYS, SpotFeed, pollWhileVisible, refetchWhenLive, _resetDefaultEnv };
