@@ -97,8 +97,8 @@ Across the dashboard:
 ### Technology Stack
 
 **Backend:**
-- Python 3.x and Flask, served by gunicorn in production
-- MongoDB with PyMongo
+- Python 3.x and Flask, served by gunicorn in production (behind nginx at `/frc/` on a sigmond station)
+- SQLite (`/var/lib/frc/spots.db`), opened read-only by the app
 - maidenhead, geopandas, shapely and geopy for grid squares and geographic lookups
 - On sigmond stations: [ka9q-python](https://github.com/mijahauan/ka9q-python) in the `frc-dashboard`
   supervisor, for radiod spectrum and audio channels
@@ -111,14 +111,14 @@ Across the dashboard:
 - In-browser decoders: CW and RTTY (`decoders.js`) and FT8/FT4 (`ft8.js`, a port of ft8_lib)
 
 **Data Sources:**
-- MongoDB `wspr_db.spots`, filled by either `frc-spot-store` (sigmond) or `storedb` (WSPRDaemon)
+- The SQLite spots table `/var/lib/frc/spots.db`, filled by either `frc-spot-store` (sigmond) or `storedb` (WSPRDaemon)
 - radiod (ka9q-radio) spectrum and audio channels, through the `frc-dashboard` supervisor (sigmond only)
 - GeoJSON boundary files (countries, continents, CQ zones, ITU zones, ARRL/RAC sections)
 - Optional: NOAA SWPC (space weather) and hf-timestd (WWV/WWVH Doppler)
 
 ### Architecture Diagram
 
-There are two ways to get spots into MongoDB. The waterfalls and click-to-listen need the sigmond path.
+Spots reach the SQLite spots database by one of two paths. The waterfalls and click-to-listen need the sigmond path.
 
 ```
 ┌───────────────────────────── PSWS receiver ─────────────────────────────┐
@@ -132,11 +132,11 @@ There are two ways to get spots into MongoDB. The waterfalls and click-to-listen
 └───────────────────────────┼───────────────────────────────┼─────────────┘
                             ▼                               ▼
                    ┌──────────────────────────────────────────────┐
-                   │             MongoDB  wspr_db.spots           │
+                   │        SQLite  /var/lib/frc/spots.db         │
                    └──────────────────────┬───────────────────────┘
                                           │
 ┌─────────────────────────────────────────▼───────────────────────────────┐
-│  Flask app (app.py), under gunicorn                                     │
+│  Flask app (app.py), under gunicorn; nginx serves it at /frc/           │
 │   routes/views.py      /  /map  /table  /bands  /states                 │
 │   routes/api.py        /spots  /tbspots  /config  /api/time             │
 │                        /api/spacewx  /api/aurora  /api/psws             │
@@ -160,9 +160,11 @@ There are two ways to get spots into MongoDB. The waterfalls and click-to-listen
 
 1. **Decoding:** the receiver decodes WSPR/FT8/FT4 continuously (sigmond's recorders or WSPRDaemon).
 2. **Ingestion:** `frc-spot-store` tails sigmond's sink, or WSPRDaemon calls `storedb/storedb.sh` after
-   each cycle; either one upserts spots into `wspr_db.spots`.
-3. **API request:** each view asks for the last N minutes, e.g. `/spots?lastInterval=15`.
-4. **Processing:** the backend queries MongoDB for that window and converts grid squares to coordinates.
+   each cycle; either one inserts spots into `/var/lib/frc/spots.db`.
+3. **API request:** each view asks for the last N minutes, e.g. `/spots?lastInterval=15`. After the
+   first answer it asks only for the spots it lacks (`&after_id=`, see [GET /spots](#get-spots)).
+4. **Processing:** the backend reads that window from SQLite, converts grid squares to coordinates and
+   sends the compact answer described under [GET /spots](#get-spots).
 5. **Client filtering:** the browser applies band / country / zone / mode filters, so changing a filter
    never touches the database.
 6. **Visualization:** map symbols, the region table, band cards and section counts.
@@ -342,56 +344,77 @@ Settings equal to their defaults are left out. A link wins over the recipient's 
 
 #### GET /spots
 
-Fetch spots for map display with full propagation details.
+Spots for the Map, States and Bands views.  On a sigmond station nginx serves
+the app under `/frc/`, so the full path reads `/frc/spots`.
 
 **Query Parameters:**
-- `lastInterval` (string, default: "15") - Minutes to look back from current time
+- `lastInterval` (default `15`): minutes to look back, a whole number from 1 to 1440.  Any other
+  value draws a 400.
+- `after_id` (default `0`): send only the spots whose id exceeds this one.  A browser passes the
+  `last_id` of its previous answer, so a refresh carries only new spots.  `0` asks for the whole
+  window.
 
-**Response Format:**
+**Response Format.**  The server streams one compact envelope.  It names the
+receiver once, in `rx`, and sends each spot as an array whose values follow
+the order of `fields`:
+
 ```json
-[
-  {
-    "tx_sign": "W1ABC",
-    "tx_lat": 42.3601,
-    "tx_lon": -71.0589,
-    "rx_sign": "W3USR",
-    "rx_lat": 40.7589,
-    "rx_lon": -74.2215,
-    "frequency": 14.097,
-    "band": "20m",
-    "mode": "wspr",
-    "snr": -12,
-    "drift": 0,
-    "time": "260107 1430"
-  }
-]
+{
+  "v": 1,
+  "rx": {"sign": "W3USR", "lat": 40.7589, "lon": -74.2215},
+  "fields": ["id", "ts", "time", "band", "mode", "frequency", "snr", "drift", "power",
+             "tx_sign", "tx_lat", "tx_lon"],
+  "rows": [
+    [81234, 1767796200, "260107 1430", "20m", "wspr", 14.097, -12, 0, 23,
+     "W1ABC", 42.3601, -71.0589]
+  ],
+  "last_id": 81240,
+  "window_start": 1767795300,
+  "gen": 1309482771
+}
 ```
+
+- `rows` come oldest first.  `power` holds dBm for WSPR and `null` for FT8/FT4.  A malformed
+  grid square gives `tx_lat` and `tx_lon` of 0.
+- `last_id` gives the largest id in the store when the server read the answer, whether or not
+  that spot falls in the window.  The browser sends it back as `after_id`.
+- `window_start` gives the start of the window in epoch seconds.  The browser drops held spots
+  older than that.
+- `gen` names the store's generation.  frc-spot-store keeps a random number in the database
+  and draws a new one when the spots table empties, since SQLite then hands out ids from 1
+  again.  When `gen` changes, or `last_id` falls below the one it holds, the browser fetches
+  the whole window again.  `gen` reads 0 while the database does not exist yet.
+
+`decodeSpots()` in `static/js/spotfeed.js` turns the envelope back into one
+object per spot, with the keys the views read (`tx_sign`, `rx_lat`, `time` and
+so on); `SpotFeed` in the same file keeps a view's spots current.
 
 **Example Request:**
 ```bash
-curl "http://localhost:5000/spots?lastInterval=30"
+curl "http://localhost/frc/spots?lastInterval=30"
 ```
 
 #### GET /tbspots
 
-Fetch spots for table display with regional aggregation data.
+Spots for the Table view, in the same envelope as `/spots`, with the same
+`lastInterval` and `after_id` and the same `last_id`, `window_start` and
+`gen`.  The table needs fewer fields, and no `rx`:
 
-**Query Parameters:**
-- `lastInterval` (string, default: "15") - Minutes to look back
-
-**Response Format:**
 ```json
-[
-  {
-    "id": "$507f1f77bcf86cd799439011",
-    "band": "20m",
-    "grid": "FN42hx",
-    "time": "260107 1430",
-    "cq_zone": 5,
-    "mode": "wspr"
-  }
-]
+{
+  "v": 1,
+  "fields": ["id", "time", "band", "mode", "cq_zone"],
+  "rows": [
+    [81234, "260107 1430", "20m", "wspr", 5]
+  ],
+  "last_id": 81240,
+  "window_start": 1767795300,
+  "gen": 1309482771
+}
 ```
+
+`cq_zone` names the transmitter's CQ zone, or `null` when no zone holds its
+grid square.  The server leaves out a spot with a malformed grid square.
 
 #### GET /config
 
@@ -850,9 +873,12 @@ To add a new client-side filter:
 
 On a station managed by [sigmond](https://github.com/HamSCI/sigmond)
 (radiod + wspr-recorder + psk-recorder), two sigmond clients replace the
-WSPRDaemon + `storedb` path. `frc-spot-store` copies WSPR/FT8/FT4 spots from
-sigmond's sink into MongoDB, and `frc-dashboard` serves this app on port 5000.
-MongoDB is installed and secured automatically. See
+WSPRDaemon + `storedb` path.  `frc-spot-store` copies WSPR/FT8/FT4 spots from
+sigmond's sink into the SQLite file `/var/lib/frc/spots.db`.  `frc-dashboard`
+runs this app under gunicorn on a unix socket, and the station's nginx serves
+it at `http://<station>/frc/`.  The station needs no MongoDB.  The installer
+renders the nginx pieces and prints the one `include
+snippets/frc-location.conf;` line to add to station-web's server block.  See
 [sigmond/README.md](sigmond/README.md) for install steps, the field mapping
 and operating notes.
 
