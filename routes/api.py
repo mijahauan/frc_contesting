@@ -13,8 +13,8 @@ import maidenhead
 
 from services.psws import spot_indicators, timestd_doppler
 from services.spacewx import spacewx
-from services.spots import (WINDOW_ERROR, fetch_spots_for_map, fetch_spots_for_table, parse_window,
-                           spot_bins)
+from services.spots import (AFTER_ID_ERROR, WINDOW_ERROR, fetch_spots_for_map, fetch_spots_for_table,
+                            parse_after_id, parse_window, spot_bins)
 from utils.bands import frequency_to_band
 
 api_bp = Blueprint('api', __name__)
@@ -30,6 +30,18 @@ def _window():
 
 def _bad_window():
     return jsonify(error=WINDOW_ERROR), 400
+
+
+def _after_id():
+    """The after_id query parameter (default 0: every spot) as an int, or None if invalid."""
+    try:
+        return parse_after_id(request.args.get('after_id'))
+    except ValueError:
+        return None
+
+
+def _bad_after_id():
+    return jsonify(error=AFTER_ID_ERROR), 400
 
 
 @api_bp.route('/config')
@@ -57,6 +69,8 @@ def spots():
 
     Query Parameters:
         lastInterval (str): Minutes to look back (default: "15")
+        after_id (str): Send only spots with a larger id (default: "0", all);
+            the last_id of an earlier answer.  Integer >= 0, else 400.
 
     Returns:
         JSON, streamed: the compact answer {"v", "rx", "fields", "rows",
@@ -70,7 +84,10 @@ def spots():
     minutes = _window()
     if minutes is None:
         return _bad_window()
-    return Response(fetch_spots_for_map(minutes), mimetype='application/json')
+    after_id = _after_id()
+    if after_id is None:
+        return _bad_after_id()
+    return Response(fetch_spots_for_map(minutes, after_id), mimetype='application/json')
 
 
 @api_bp.route('/tbspots')
@@ -83,6 +100,7 @@ def tbspots():
 
     Query Parameters:
         lastInterval (str): Minutes to look back (default: "15")
+        after_id (str): As for /spots.
 
     Returns:
         JSON, streamed: {"v", "fields", "rows", "last_id", "window_start"} — see
@@ -95,7 +113,10 @@ def tbspots():
     minutes = _window()
     if minutes is None:
         return _bad_window()
-    return Response(fetch_spots_for_table(minutes), mimetype='application/json')
+    after_id = _after_id()
+    if after_id is None:
+        return _bad_after_id()
+    return Response(fetch_spots_for_table(minutes, after_id), mimetype='application/json')
 
 
 @api_bp.route('/api/spacewx')

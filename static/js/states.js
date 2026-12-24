@@ -162,14 +162,17 @@ function persist() {
   ViewState.publish("states", st, ST_DEFAULTS);
 }
 
+// The window's spots, kept current with incremental fetches (spotfeed.js).
+const spotFeed = new SpotFeed("spots", CONFIG.defaults.lastInterval);
+
 async function fetchSpots() {
   setStatus("checking", "Checking…");
   persist();
   const mins = Number(document.getElementById("lastInterval").value) || CONFIG.defaults.lastInterval;
   try {
-    const res = await fetch(`spots?lastInterval=${mins}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    cachedSpots = decodeSpots(await res.json()).filter(s =>
+    spotFeed.setMinutes(mins);
+    await spotFeed.refresh();
+    cachedSpots = spotFeed.spots.filter(s =>
       Number.isFinite(s.tx_lat) && Number.isFinite(s.tx_lon) && !(s.tx_lat === 0 && s.tx_lon === 0));
     render();
     setStatus("connected", "Connected");

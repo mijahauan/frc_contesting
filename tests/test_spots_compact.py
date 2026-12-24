@@ -70,7 +70,8 @@ def test_compact_decodes_to_reference(app, minutes):
     assert answer['v'] == 1 and answer['fields'] == FIELDS
     assert answer['rx']['sign'] == 'W3USR/06'
     assert len(answer['rows']) == len(ref) > 0
-    assert answer['last_id'] == max(r[0] for r in answer['rows'])
+    # last_id: the store's largest id, which the window need not hold (Task 6).
+    assert answer['last_id'] == 403 >= max(r[0] for r in answer['rows'])
     assert answer['window_start'] == int((NOW - timedelta(minutes=minutes)).replace(second=0).timestamp())
     for decoded in (node_decode(answer), decode(answer)):
         assert len(decoded) == len(ref)

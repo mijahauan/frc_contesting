@@ -83,6 +83,8 @@ function setLastUpdated() {
   // are all client-side, so only lastInterval changes need a real refetch;
   // everything else just recomputes from this cache (see renderTable()).
   let cachedSpots = [];
+  // The window's spots, kept current with incremental fetches (spotfeed.js).
+  const spotFeed = new SpotFeed("tbspots", CONFIG.defaults.lastInterval);
 
   async function fetchSpots() {
     setStatus('checking', 'Checking…');
@@ -90,9 +92,9 @@ function setLastUpdated() {
     persistTableState();
 
     try {
-      const res = await fetch(`tbspots?lastInterval=${mins}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      cachedSpots = decodeSpots(await res.json());
+      spotFeed.setMinutes(mins);
+      await spotFeed.refresh();
+      cachedSpots = spotFeed.spots;
       renderTable();
       setStatus('connected', 'Connected');
       setLastUpdated();

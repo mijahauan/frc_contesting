@@ -39,7 +39,7 @@ def test_table_equals_reference(tmp_path, monkeypatch, minutes):
 
 def test_table_reads_only_sent_keys():
     src = open(os.path.join(ROOT, 'static', 'js', 'table_ft.js')).read()
-    assert 'decodeSpots(' in src
+    assert 'new SpotFeed("tbspots"' in src       # decodes through SpotFeed (Task 6)
     assert 's.grid' not in src and 's.id' not in src
 
 

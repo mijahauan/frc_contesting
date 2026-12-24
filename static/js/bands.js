@@ -93,13 +93,17 @@ function setStatus(state, label) {
   if (lbl) lbl.textContent = label;
 }
 
+// The spots of the last hour, or of the window if longer, kept current with
+// incremental fetches (spotfeed.js).
+const spotFeed = new SpotFeed("spots", BV.HOUR);
+
 async function fetchSpots() {
   setStatus("checking", "Checking…");
   persist();
   try {
-    const res = await fetch(`spots?lastInterval=${Math.max(BV.HOUR, windowMin())}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const raw = decodeSpots(await res.json());
+    spotFeed.setMinutes(Math.max(BV.HOUR, windowMin()));
+    await spotFeed.refresh();
+    const raw = spotFeed.spots;
     const rx0 = raw.find(s => Number.isFinite(s.rx_lat));
     if (rx0 && !bv.station) bv.station = [rx0.rx_lat, rx0.rx_lon];
     bv.spots = raw.filter(s => Number.isFinite(s.tx_lat) && Number.isFinite(s.tx_lon) && !(s.tx_lat === 0 && s.tx_lon === 0))

@@ -451,6 +451,8 @@ let bandCountsOut = {};
 let spotRecords = [];
 let spotLayer = null;       // L.featureGroup of the visible symbols
 let rxMarker = null;        // one receiver marker, not one per spot (#68)
+// The window's spots, kept current with incremental fetches (spotfeed.js).
+const spotFeed = new SpotFeed("spots", CONFIG.defaults.lastInterval);
 
 const SPOT_STYLE = { radius: 5, weight: 1, color: '#1b1b1b', opacity: 0.9, fillOpacity: 0.85 };
 
@@ -484,9 +486,9 @@ async function fetchSpots() {
   const lastInterval = document.getElementById("lastInterval").value || CONFIG.defaults.lastInterval;
 
   try {
-    const res = await fetch(`spots?lastInterval=${lastInterval}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const spots = decodeSpots(await res.json());
+    spotFeed.setMinutes(lastInterval);
+    await spotFeed.refresh();
+    const spots = spotFeed.spots;
 
     // Build the complete new record set first; the old symbols stay on the
     // map until the new layer is ready, so a refresh never blanks it (#68).
