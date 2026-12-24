@@ -42,7 +42,8 @@ def test_gunicorn_argv(tmp_path, monkeypatch):
     flag = lambda k: a[a.index(k) + 1]
     assert flag('--bind') == 'unix:/run/frc-dashboard/gunicorn.sock'
     assert flag('--workers') == '1' and flag('--threads') == '8'
-    assert flag('--max-requests') == '500' and flag('--max-requests-jitter') == '50'
+    assert '--max-requests' not in a and '--max-requests-jitter' not in a
+    assert flag('--graceful-timeout') == '10'
     assert flag('--umask') == '0'
 
 

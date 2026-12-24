@@ -141,9 +141,9 @@ class Daemon:
                 '--threads', str(s['threads']),
                 '--worker-class', 'gthread',
                 '--timeout', str(s['timeout_sec']),
-                # Recycle the lone worker now and then to cap slow leaks.
-                '--max-requests', '500',
-                '--max-requests-jitter', '50',
+                # No --max-requests: recycling the lone worker would stall
+                # every page and cut an open audio stream while it drains.
+                '--graceful-timeout', '10',
                 '--access-logfile', '-',
                 '--error-logfile', '-']
         # gunicorn >= 24 opens its own control socket under $HOME by default;
