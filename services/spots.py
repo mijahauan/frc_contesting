@@ -174,15 +174,15 @@ def fetch_spots_for_table(last_interval=15, after_id=0):
     to stream, in the envelope of fetch_spots_for_map:
 
         {"v": 1, "fields": TABLE_FIELDS, "rows": [[...], ...],
-         "last_id": <int>, "window_start": <epoch s>}
+         "last_id": <int>, "window_start": <epoch s>, "gen": <int>}
 
     One row per spot, oldest first, values in TABLE_FIELDS order: id, the
     "YYMMDD HHMM" time, band, mode, and the CQ zone of the transmitter's grid
     (None when no zone holds it).  The zone comes from a memo per grid, so a
     window costs one point-in-polygon search per distinct grid, once per
     process.  A spot with a malformed grid is left out.  decodeSpots() in
-    static/js/spotfeed.js turns the answer into objects.  after_id and
-    last_id work as in fetch_spots_for_map.
+    static/js/spotfeed.js turns the answer into objects.  after_id, last_id
+    and gen work as in fetch_spots_for_map.
 
     The database opens before this returns, so a database failure raises here,
     ahead of the first byte, and the route answers 500.
@@ -228,7 +228,8 @@ def fetch_spots_for_map(last_interval=15, after_id=0):
     JSON text chunks to stream:
 
         {"v": 1, "rx": {"sign", "lat", "lon"}, "fields": MAP_FIELDS,
-         "rows": [[...], ...], "last_id": <int>, "window_start": <epoch s>}
+         "rows": [[...], ...], "last_id": <int>, "window_start": <epoch s>,
+         "gen": <int>}
 
     One row per spot, oldest first, values in MAP_FIELDS order:
         - id, ts: row id and epoch seconds
@@ -245,9 +246,13 @@ def fetch_spots_for_map(last_interval=15, after_id=0):
     browser lacks after an answer whose last_id was after_id.  last_id is the
     largest id in the store when the answer was read (0 when empty), whether
     or not that spot falls in the window, so the next ask can use it as
-    after_id; a last_id smaller than an earlier one means the store was
-    re-created.  static/js/spotfeed.js
-    decodeSpots() turns this back into the objects the pages read.
+    after_id.  gen is the store's generation (frc-spot-store keeps it in
+    PRAGMA application_id; 0 while the database does not exist).  It changes
+    when the ids may start over, after a full expiry or a re-made file, so a
+    browser whose gen differs must fetch the whole window again: its after_id
+    may now name a different spot.  A last_id smaller than an earlier one
+    means the same.  static/js/spotfeed.js decodeSpots() turns this back into
+    the objects the pages read.
 
     The old answer's dt and sync went unread by every page, so the compact
     answer leaves them out.
@@ -287,8 +292,9 @@ def _window_answer(path, start, after_id, columns, head, encode):
     now, so that a database failure raises before a response starts.  An
     empty answer, last_id 0, while the database does not exist yet.
 
-    The store's largest id and the window rows come from one read
-    transaction, so no spot written in between falls in the gap.
+    The store's largest id, its generation and the window rows come from one
+    read transaction, so no spot written in between falls in the gap, and
+    the generation matches the ids.
     """
     con = _connect(path)
     if con is None:
@@ -296,11 +302,12 @@ def _window_answer(path, start, after_id, columns, head, encode):
     try:
         con.execute('BEGIN')
         last_id = next(iter(_execute(con, 'SELECT max(id) FROM spots', ())), (None,))[0] or 0
+        gen = con.execute('PRAGMA application_id').fetchone()[0]
         if after_id:
             rows = _execute(con, _window_sql(columns, True), (start, after_id))
         else:
             rows = _execute(con, _window_sql(columns), (start,))
-        return _WindowAnswer(con, rows, last_id, head, encode, start)
+        return _WindowAnswer(con, rows, last_id, head, encode, start, gen)
     except BaseException:
         con.close()
         raise
@@ -309,7 +316,7 @@ def _window_answer(path, start, after_id, columns, head, encode):
 class _WindowAnswer:
     """
     The JSON text chunks of a window answer: head, the rows as encode()
-    gives them, then the tail with last_id and window_start.  encode(row)
+    gives them, then the tail with last_id, window_start and gen.  encode(row)
     returns json text, or None to skip the row.
 
     It owns the connection: iterating to the end closes it, and so does
@@ -318,9 +325,10 @@ class _WindowAnswer:
     and leave the connection to the garbage collector).
     """
 
-    def __init__(self, con, rows, last_id, head, encode, start):
+    def __init__(self, con, rows, last_id, head, encode, start, gen=0):
         self._con, self._rows, self._last_id = con, rows, last_id
         self._head, self._encode, self._start = head, encode, start
+        self._gen = gen
 
     def __iter__(self):
         try:
@@ -336,7 +344,8 @@ class _WindowAnswer:
                     buf, sep = [], ','
             if buf:
                 yield sep + ','.join(buf)
-            yield f'],"last_id":{self._last_id},"window_start":{self._start}}}'
+            yield (f'],"last_id":{self._last_id},"window_start":{self._start},'
+                   f'"gen":{self._gen}}}')
         finally:
             self.close()
 

@@ -182,7 +182,9 @@ def test_answer_iterated_to_the_end_closes_the_connection(app, monkeypatch):
 
 
 def node_feed(endpoint, minutes, answers):
-    """Run the real SpotFeed under Node: answers[i] is the reply to its i-th fetch."""
+    """Run the real SpotFeed under Node: answers[i] is the reply to its i-th
+    fetch.  It refreshes until every answer is used (a refresh that finds the
+    store re-made fetches twice)."""
     node = shutil.which('node') or '/usr/bin/node'
     script = (
         "const {SpotFeed}=require(process.argv[1]);let s='';"
@@ -190,9 +192,50 @@ def node_feed(endpoint, minutes, answers):
         "const answers=JSON.parse(s).answers;let i=0;"
         "const f=new SpotFeed(process.argv[2],Number(process.argv[3]),"
         "async()=>({ok:true,json:async()=>answers[i++]}));"
-        "for(const _ of answers)await f.refresh();"
+        "while(i<answers.length)await f.refresh();"
         "process.stdout.write(JSON.stringify(f.spots));});")
     r = subprocess.run([node, '-e', script, os.path.abspath(SPOTFEED), endpoint, str(minutes)],
                        input=json.dumps({'answers': answers}), capture_output=True, text=True,
                        check=True)
     return json.loads(r.stdout)
+
+
+# ---- Store generation: "gen" in the envelope ----
+
+@pytest.mark.parametrize('path', ['/spots', '/tbspots'])
+def test_envelope_carries_the_store_generation(app, path):
+    con = sqlite3.connect(app.config['SPOTS_DB'])
+    want = con.execute('PRAGMA application_id').fetchone()[0]
+    con.close()
+    assert want != 0
+    full = get(app, f'{path}?lastInterval=60')
+    inc = get(app, f"{path}?lastInterval=60&after_id={full['last_id']}")
+    assert full['gen'] == inc['gen'] == want
+
+
+@pytest.mark.parametrize('path', ['/spots', '/tbspots'])
+def test_missing_database_generation_is_zero(tmp_path, monkeypatch, path):
+    monkeypatch.setenv('FRC_SPOTS_DB', str(tmp_path / 'absent.db'))
+    from app import create_app
+    answer = create_app().test_client().get(f'{path}?lastInterval=15').get_json()
+    assert answer['gen'] == 0 and answer['last_id'] == 0
+
+
+def test_feed_over_a_remade_store_equals_a_full_fetch(tmp_path, monkeypatch):
+    """The reviewer's case: the store empties and refills past the feed's last_id."""
+    app = make_app(tmp_path, monkeypatch, random_spots(5, span_min=30))
+    db = app.config['SPOTS_DB']
+    first = get(app, '/spots?lastInterval=60')
+    assert first['last_id'] == 5
+    st = SpotStore(db, retention_days=0)
+    st.ensure_indexes()
+    with st.conn:
+        st.conn.execute('DELETE FROM spots')
+    # What expire() does when the table ends empty.
+    st.conn.execute('PRAGMA application_id = 424242')
+    st.close()
+    insert(db, 8, seed=11)
+    assert store_max_id(db) == 8
+    inc = get(app, '/spots?lastInterval=60&after_id=5')
+    full = get(app, '/spots?lastInterval=60')
+    assert node_feed('spots', 60, [first, inc, full]) == decode(full)

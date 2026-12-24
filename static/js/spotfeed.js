@@ -3,7 +3,7 @@
  *
  * The server sends the spots of a window as one envelope:
  *   {"v":1, "rx":{"sign","lat","lon"}, "fields":[...], "rows":[[...],...],
- *    "last_id":<int>, "window_start":<epoch s>}
+ *    "last_id":<int>, "window_start":<epoch s>, "gen":<int>}
  * with the receiver given once and each spot as one array, in "fields" order
  * (see services/spots.py fetch_spots_for_map).
  *
@@ -49,8 +49,9 @@ function decodeSpots(json) {
  * so within one minute it orders by id.  The table only counts spots.)
  *
  * It fetches the whole window again after a change of minutes, after any
- * failed fetch or decode, and when the server's last_id falls below the one
- * it holds (the store was re-created).
+ * failed fetch or decode, when the answer's gen differs from the one it holds
+ * (the store emptied or was re-made, so its ids may start over), and when the
+ * server's last_id falls below the one it holds.
  *
  * feed.spots is a new array after each refresh that changes it; an array
  * handed out earlier never changes, so a page may keep one.  Refreshes run
@@ -64,6 +65,7 @@ class SpotFeed {
     this._spots = [];
     this._keys = [];          // [ts, id] per spot, parallel to _spots
     this._lastId = null;      // null: the next refresh fetches in full
+    this._gen = null;         // the store generation of the spots held
     this._queue = Promise.resolve();
   }
 
@@ -93,8 +95,8 @@ class SpotFeed {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (this.minutes !== minutes) return;          // the window changed meanwhile
-      if (after !== null && !(json.last_id >= after)) {
-        this._lastId = null;                         // the store was re-created
+      if (after !== null && (json.gen !== this._gen || !(json.last_id >= after))) {
+        this._lastId = null;                         // the store's ids started over
         return this._refresh();
       }
       const spots = decodeSpots(json);
@@ -103,6 +105,7 @@ class SpotFeed {
       else this._merge(spots, keys);
       this._expire(json.window_start);
       this._lastId = json.last_id;
+      this._gen = json.gen;
     } catch (e) {
       this._lastId = null;
       throw e;

@@ -303,3 +303,54 @@ def test_expire_after_long_outage_works_in_bounded_chunks(tmp_path):
     assert st.conn.execute('SELECT count(*) FROM spots WHERE ts < ?',
                            (int(time.time()) - 7 * 86400,)).fetchone()[0] == 0
     assert st.conn.execute('PRAGMA freelist_count').fetchone()[0] == 0
+
+
+# ---- Store generation (PRAGMA application_id) ----
+# SQLite reuses ids after the table empties (max(rowid)+1), so the dashboard
+# cannot tell a re-made store by last_id alone.  The generation tells it.
+
+def gen(st):
+    return st.conn.execute('PRAGMA application_id').fetchone()[0]
+
+
+def test_fresh_file_gets_a_nonzero_generation(tmp_path):
+    st = make_store(tmp_path)
+    assert 0 < gen(st) < 2 ** 31
+    # The value lives in the file, so a reader on its own connection sees it.
+    con = sqlite3.connect(st.path)
+    assert con.execute('PRAGMA application_id').fetchone()[0] == gen(st)
+    con.close()
+
+
+def test_pre_fix_v2_file_gets_a_generation(tmp_path):
+    st = make_store(tmp_path)
+    st.conn.execute('PRAGMA application_id = 0')
+    st.close()
+    st = make_store(tmp_path)
+    assert gen(st) != 0
+
+
+def test_generation_stable_across_writes_reopen_and_partial_expiry(tmp_path):
+    st = make_store(tmp_path, retention_days=7)
+    g = gen(st)
+    now = datetime.now(timezone.utc)
+    st._last_expire = time.time()
+    st.write([doc(time=(now - timedelta(days=8)).isoformat()),
+              doc(time=(now - timedelta(days=1)).isoformat(), callsign='K1KEEP')])
+    assert gen(st) == g
+    assert st.expire() == 1 and st.count() == 1
+    assert gen(st) == g
+    st.close()
+    assert gen(make_store(tmp_path, retention_days=7)) == g
+
+
+def test_generation_changes_when_expiry_empties_the_table(tmp_path, monkeypatch):
+    st = make_store(tmp_path, retention_days=7)
+    g = gen(st)
+    st._last_expire = time.time()
+    st.write([doc(time=(datetime.now(timezone.utc) - timedelta(days=8)).isoformat())])
+    assert st.expire() == 1 and st.count() == 0
+    g2 = gen(st)
+    assert g2 != g and 0 < g2 < 2 ** 31
+    # Nothing to delete from an empty table: the generation holds.
+    assert st.expire() == 0 and gen(st) == g2

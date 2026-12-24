@@ -11,6 +11,7 @@ configuration.
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -47,6 +48,19 @@ SCHEMA = (
 )
 _INSERT = (f"INSERT OR IGNORE INTO spots ({', '.join(_NAMES)}) "
            f"VALUES ({', '.join(':' + c for c in _NAMES)})")
+
+# PRAGMA application_id carries the store's generation: a random non-zero
+# 31-bit value that changes whenever the ids may start over.  SQLite gives a
+# new row max(id)+1, so once the table empties (full expiry) or the file is
+# re-made, ids repeat.  The dashboard sends the generation as "gen", and a
+# browser whose generation differs fetches the whole window again instead of
+# asking for ids after one that now names a different spot.  The schema keeps
+# user_version 2: a v2 file without a generation (0) gets one on open.
+
+
+def new_generation() -> int:
+    return secrets.randbelow(2 ** 31 - 1) + 1
+
 
 # Retention runs from write() at most this often, not per row or per batch.
 RETENTION_EVERY_SEC = 3600
@@ -144,7 +158,16 @@ class SpotStore:
         with self.conn:
             for stmt in SCHEMA:
                 self.conn.execute(stmt)
+            if self.generation() == 0:
+                self._new_generation()
         self._schema_ok = True
+
+    def generation(self) -> int:
+        """The store generation (see new_generation); 0 before ensure_indexes()."""
+        return self.conn.execute('PRAGMA application_id').fetchone()[0]
+
+    def _new_generation(self) -> None:
+        self.conn.execute(f'PRAGMA application_id = {new_generation()}')
 
     def expire(self, now: float | None = None) -> int:
         """Delete spots older than retention_days (0 keeps forever).  Returns # deleted.
@@ -171,6 +194,11 @@ class SpotStore:
                 break
         else:
             more = True
+        if deleted and self.conn.execute('SELECT 1 FROM spots LIMIT 1').fetchone() is None:
+            # The ids start over at 1 now: a new generation tells the
+            # dashboard's browsers so.
+            with self.conn:
+                self._new_generation()
         pages = 0
         while pages < self.vacuum_max_pages and self._free_pages():
             self.conn.execute(f'PRAGMA incremental_vacuum({int(self.vacuum_chunk_pages)})').fetchall()

@@ -74,7 +74,7 @@ def spots():
 
     Returns:
         JSON, streamed: the compact answer {"v", "rx", "fields", "rows",
-        "last_id", "window_start"} — see services.spots.fetch_spots_for_map.
+        "last_id", "window_start", "gen"} — see services.spots.fetch_spots_for_map.
         The browser decodes it with decodeSpots() in static/js/spotfeed.js.
 
     Example:
@@ -103,7 +103,7 @@ def tbspots():
         after_id (str): As for /spots.
 
     Returns:
-        JSON, streamed: {"v", "fields", "rows", "last_id", "window_start"} — see
+        JSON, streamed: {"v", "fields", "rows", "last_id", "window_start", "gen"} — see
         services.spots.fetch_spots_for_table.  Decode with decodeSpots().
 
     Example:

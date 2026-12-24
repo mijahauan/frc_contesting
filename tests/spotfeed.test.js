@@ -138,6 +138,36 @@ test("last_id below the feed's own: the store was re-created, so it fetches in f
   assert.deepStrictEqual(calls(feed), ["NEW1", "NEW2"]);
 });
 
+test("a new store generation (ids reused past the feed's own) fetches in full", async () => {
+  // The feed holds ids 1..5 from generation 111.  The store is then re-made
+  // (generation 222) and its ids, restarted at 1, have reached 8 already:
+  // last_id alone (8 >= 5) cannot tell, so gen must.
+  const genEnv = (rows, lastId, gen) => ({ ...env(rows, lastId, 0), gen });
+  const old = [1, 2, 3, 4, 5].map(i => row(i, 100 + i, `OLD${i}`));
+  const fresh = [1, 2, 3, 4, 5, 6, 7, 8].map(i => row(i, 200 + i, `NEW${i}`));
+  const full = genEnv(fresh, 8, 222);
+  const f = fakeFetch([genEnv(old, 5, 111), genEnv(fresh.slice(5), 8, 222), full]);
+  const feed = new SpotFeed("spots", 15, f.fn);
+  await feed.refresh();
+  await feed.refresh();
+  assert.deepStrictEqual(f.urls, ["spots?lastInterval=15", "spots?lastInterval=15&after_id=5",
+                                  "spots?lastInterval=15"]);
+  assert.deepStrictEqual(feed.spots, decodeSpots(full));
+});
+
+test("the same generation keeps asking after_id", async () => {
+  const genEnv = (rows, lastId, gen) => ({ ...env(rows, lastId, 0), gen });
+  const f = fakeFetch([genEnv([row(1, 100)], 1, 7), genEnv([row(2, 110)], 2, 7),
+                       genEnv([], 2, 7)]);
+  const feed = new SpotFeed("spots", 15, f.fn);
+  await feed.refresh();
+  await feed.refresh();
+  await feed.refresh();
+  assert.deepStrictEqual(f.urls.slice(1), ["spots?lastInterval=15&after_id=1",
+                                           "spots?lastInterval=15&after_id=2"]);
+  assert.deepStrictEqual(calls(feed), ["K1", "K2"]);
+});
+
 test("a minutes change fetches in full; the same minutes do not", async () => {
   const f = fakeFetch([env([row(1, 100)], 1, 0), env([row(2, 50), row(1, 100)], 2, 0),
                        env([row(3, 200)], 3, 0)]);
