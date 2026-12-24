@@ -7,11 +7,13 @@
 #   sudo scripts/install.sh --nginx-standalone
 #                                         ...and add a server block on port 8088 for
 #                                            stations whose station-web has no nginx yet
+#   --yes                                 accepted and ignored (sigmond passes it)
 #
 # The dashboard listens on a unix socket; nginx serves it at /frc/.  When
-# /etc/nginx exists this renders the nginx snippets (FRC_ROOT overrides the
-# checkout path put into them).  It never reloads nginx: run `nginx -t` and
-# reload it yourself.
+# /etc/nginx exists, scripts/install-nginx.sh renders the nginx snippets
+# (FRC_ROOT overrides the checkout path put into them).  deploy.toml runs that
+# script as a [build] step too, so `smd update` re-renders them.  Neither ever
+# reloads nginx: run `nginx -t` and reload it yourself.
 set -euo pipefail
 
 CLIENT=frc-dashboard
@@ -25,6 +27,7 @@ for a in "$@"; do
     --build-only) BUILD_ONLY=1 ;;
     --enable)     ENABLE=1 ;;
     --nginx-standalone) STANDALONE=1 ;;
+    --yes)        ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -77,20 +80,12 @@ fi
 
 "$SHARED/cpu-affinity.sh" "$CLIENT@.service"
 
-# nginx: render the snippets; @FRC_ROOT@ becomes the checkout path.
-if [ -d /etc/nginx ]; then
-  install -d -m 0755 /etc/nginx/snippets /etc/nginx/conf.d
-  install -m 0644 "$REPO/nginx/frc-http.conf" /etc/nginx/conf.d/frc-http.conf
-  sed "s#@FRC_ROOT@#$FRC_ROOT#g" "$REPO/nginx/frc-location.conf" \
-    > /etc/nginx/snippets/frc-location.conf
-  chmod 0644 /etc/nginx/snippets/frc-location.conf
-  if [ "$STANDALONE" = 1 ]; then
-    install -m 0644 "$REPO/nginx/frc-standalone.conf" /etc/nginx/conf.d/frc-standalone.conf
-  fi
-  echo "[$CLIENT] nginx snippets rendered.  Add 'include snippets/frc-location.conf;' to the"
-  echo "[$CLIENT] server block that serves station-web, then: sudo nginx -t && sudo systemctl reload nginx"
-elif [ "$STANDALONE" = 1 ]; then
-  echo "[$CLIENT] --nginx-standalone: /etc/nginx not found; install nginx first" >&2
+# nginx: render the snippets; @FRC_ROOT@ becomes the checkout path.  The
+# script warns if www-data cannot read the static files.
+if [ "$STANDALONE" = 1 ]; then
+  FRC_ROOT="$FRC_ROOT" "$REPO/scripts/install-nginx.sh" --standalone
+else
+  FRC_ROOT="$FRC_ROOT" "$REPO/scripts/install-nginx.sh"
 fi
 
 systemctl daemon-reload

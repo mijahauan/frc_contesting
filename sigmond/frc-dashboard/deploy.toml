@@ -18,9 +18,20 @@ license          = "GPL-3.0-or-later"
 init = ["/usr/local/bin/frc-dashboard", "config", "init"]
 edit = ["/usr/local/bin/frc-dashboard", "config", "edit"]
 
+# The second step renders the nginx pieces (conf.d/frc-http.conf and
+# snippets/frc-location.conf with the checkout path in place of @FRC_ROOT@).
+# install.sh runs it as well, so both `smd install` and `smd update` leave
+# /frc/ served.  It is a build step, not a kind = "render" install step:
+# render has no substitution, and sigmond counts a component "configured"
+# only when every render dst exists, which a station without nginx never
+# reaches.  The script skips a station without nginx, never edits
+# station-web's server block and never reloads nginx; it prints the
+# `include snippets/frc-location.conf;` line to add and the
+# `nginx -t` / reload commands.
 [build]
 steps = [
     "/opt/git/sigmond/frc-dashboard/scripts/install.sh --build-only",
+    "/opt/git/sigmond/frc-dashboard/scripts/install-nginx.sh",
 ]
 produces = [
     "/opt/git/sigmond/frc-dashboard/venv/bin/frc-dashboard",
