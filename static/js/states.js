@@ -45,7 +45,8 @@ const sectionCache = new Map();
 const ST_DEFAULTS = { last: CONFIG.defaults.lastInterval, sthr: CONFIG.defaults.threshold,
                       reload: CONFIG.defaults.reload, ssort: "area" };
 let cachedSpots = [];
-let reloadTimer = null;
+let reloadPoller = null;
+const staleRefetch = refetchWhenLive(() => fetchSpots());
 let ready = false;                 // settings restored; ignore storage events before
 
 async function loadSections() {
@@ -266,8 +267,8 @@ function render() {
 }
 
 function setReloadInterval(seconds) {
-  if (reloadTimer) clearInterval(reloadTimer);
-  reloadTimer = seconds > 0 ? setInterval(fetchSpots, seconds * 1000) : null;
+  if (reloadPoller) reloadPoller.stop();
+  reloadPoller = pollWhileVisible(fetchSpots, seconds * 1000);
 }
 
 window.addEventListener("storage", e => {
@@ -275,7 +276,7 @@ window.addEventListener("storage", e => {
   const reloadSel = document.getElementById("reloadInterval");
   if (e.key === "lastInterval" && e.newValue && e.newValue !== document.getElementById("lastInterval").value) {
     document.getElementById("lastInterval").value = e.newValue;
-    fetchSpots();
+    staleRefetch.request();
   } else if (e.key === "reload" && e.newValue !== null && e.newValue !== reloadSel.value) {
     reloadSel.value = e.newValue;
     setReloadInterval(Number(reloadSel.value));

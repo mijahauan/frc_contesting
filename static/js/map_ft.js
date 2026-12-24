@@ -676,16 +676,13 @@ function onMapFilterChange() {
 
 // Auto reload (#61): refetch the spots, not the page, so every filter, the
 // zoom/pan and the loaded overlays survive, and the GeoJSON isn't reloaded.
-let reloadTimer = null;
+// It runs only while the page is visible and its tab active (pollWhileVisible).
+let reloadPoller = null;
+const staleRefetch = refetchWhenLive(() => fetchSpots());
 
 function setReloadInterval(seconds) {
-  if (reloadTimer) {
-    clearInterval(reloadTimer);
-    reloadTimer = null;
-  }
-  if (seconds > 0) {
-    reloadTimer = setInterval(fetchSpots, seconds * 1000);
-  }
+  if (reloadPoller) reloadPoller.stop();
+  reloadPoller = pollWhileVisible(fetchSpots, seconds * 1000);
 }
 
 // Set a <select>'s value only if it has that option.
@@ -791,7 +788,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (e.key === "lastInterval" && e.newValue && e.newValue !== intervalInput.value) {
       intervalInput.value = e.newValue;
       persistFilterState();
-      fetchSpots();
+      staleRefetch.request();
     } else if (e.key === "reload" && e.newValue !== null && e.newValue !== select.value) {
       setSelect(select, e.newValue);          // one Auto Reload setting for Map and Table
       setReloadInterval(parseInt(select.value, 10));

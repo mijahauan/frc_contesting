@@ -18,7 +18,8 @@
  */
 
 // Auto-reload timer reference
-let reloadTimer = null;
+let reloadPoller = null;
+const staleRefetch = refetchWhenLive(() => fetchSpots());
 
 /**
  * Configure automatic spot reloading interval.
@@ -26,13 +27,8 @@ let reloadTimer = null;
  * @param {number} seconds - Reload interval in seconds (0 to disable)
  */
 function setReloadInterval(seconds) {
-  if (reloadTimer) clearInterval(reloadTimer);
-
-  if (seconds > 0) {
-    reloadTimer = setInterval(() => {
-      fetchSpots();
-    }, seconds * 1000);
-  }
+  if (reloadPoller) reloadPoller.stop();
+  reloadPoller = pollWhileVisible(fetchSpots, seconds * 1000);
 }
 
 // Station callsign for display purposes — updated at startup by CONFIG.loadStation()
@@ -325,7 +321,7 @@ function setLastUpdated() {
     const reloadSelect = document.getElementById("reloadInterval");
     if (e.key === "lastInterval" && e.newValue && e.newValue !== document.getElementById("lastInterval").value) {
       document.getElementById("lastInterval").value = e.newValue;
-      fetchSpots();
+      staleRefetch.request();
     } else if (e.key === "reload" && e.newValue !== null && e.newValue !== reloadSelect.value) {
       reloadSelect.value = e.newValue;        // one Auto Reload setting for Map and Table
       setReloadInterval(Number(reloadSelect.value));

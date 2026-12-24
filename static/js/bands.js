@@ -40,7 +40,8 @@ const bv = {
   wf: { seq: 0, bands: {}, dbMin: -150, dbMax: -60, pollSec: 2, timer: null },
   active: true,
   ready: false,            // settings restored; ignore storage events before
-  reloadTimer: null,
+  reloadPoller: null,
+  staleRefetch: refetchWhenLive(() => fetchSpots()),
   lut: null,
 };
 
@@ -506,8 +507,8 @@ function onFilterChange() {
 }
 
 function setReloadInterval(seconds) {
-  if (bv.reloadTimer) clearInterval(bv.reloadTimer);
-  bv.reloadTimer = seconds > 0 ? setInterval(fetchSpots, seconds * 1000) : null;
+  if (bv.reloadPoller) bv.reloadPoller.stop();
+  bv.reloadPoller = pollWhileVisible(fetchSpots, seconds * 1000);
 }
 
 window.addEventListener("message", ev => {
@@ -521,7 +522,7 @@ window.addEventListener("storage", e => {
   const reloadSel = document.getElementById("reloadInterval");
   if (e.key === "lastInterval" && e.newValue && e.newValue !== document.getElementById("lastInterval").value) {
     document.getElementById("lastInterval").value = e.newValue;
-    fetchSpots();
+    bv.staleRefetch.request();
   } else if (e.key === "reload" && e.newValue !== null && e.newValue !== reloadSel.value) {
     reloadSel.value = e.newValue;
     setReloadInterval(Number(reloadSel.value));

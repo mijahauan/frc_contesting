@@ -254,9 +254,9 @@ const SpaceWx = (() => {
       el("swx-local").hidden = !open || !el("swx-local").innerHTML;
     });
     poll();
-    setInterval(poll, POLL_MS);
+    pollWhileVisible(poll, POLL_MS);
     pollLocal();
-    setInterval(pollLocal, 2 * POLL_MS);
+    pollWhileVisible(pollLocal, 2 * POLL_MS);
   });
   return { poll };
 })();

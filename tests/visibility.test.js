@@ -1,0 +1,140 @@
+// pollWhileVisible / refetchWhenLive with a fake document, window and clock.
+const test = require("node:test");
+const assert = require("assert");
+const { pollWhileVisible, refetchWhenLive } = require("../static/js/spotfeed.js");
+
+function makeEnv({ framed = false, id = "map-frame", hidden = false } = {}) {
+  const docL = {}, winL = {};
+  const timers = new Map();
+  let t = 0, nextId = 1;
+  const parent = { posted: [], postMessage(m) { this.posted.push(m); } };
+  const win = {
+    parent: framed ? parent : null, frameElement: framed ? { id } : null,
+    location: { origin: "http://st" },
+    addEventListener: (k, f) => { (winL[k] = winL[k] || []).push(f); },
+  };
+  win.parent = framed ? parent : win;
+  const env = {
+    document: { hidden,
+      addEventListener: (k, f) => { (docL[k] = docL[k] || []).push(f); },
+      removeEventListener() {} },
+    window: win,
+    now: () => t,
+    setTimeout: (f, ms) => { const i = nextId++; timers.set(i, { f, at: t + ms }); return i; },
+    clearTimeout: i => timers.delete(i),
+  };
+  env.timers = timers;
+  env.parent = parent;
+  env.advance = ms => {
+    const end = t + ms;
+    for (;;) {
+      let best = null;
+      for (const [i, x] of timers) if (x.at <= end && (!best || x.at < best[1].at)) best = [i, x];
+      if (!best) break;
+      timers.delete(best[0]); t = Math.max(t, best[1].at); best[1].f();
+    }
+    t = end;
+  };
+  env.setHidden = h => { env.document.hidden = h; (docL.visibilitychange || []).forEach(f => f()); };
+  env.tab = (active, origin = "http://st") => (winL.message || []).forEach(f => f({ origin, data: { type: "frc-tab", active } }));
+  return env;
+}
+
+test("visible page polls each period", () => {
+  const env = makeEnv(); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.advance(3500);
+  assert.strictEqual(n, 3);
+});
+
+test("hidden page makes no calls; showing after 3 periods runs exactly once, then periodic", () => {
+  const env = makeEnv({ hidden: true }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.advance(3000);
+  assert.strictEqual(n, 0);
+  env.setHidden(false);
+  assert.strictEqual(n, 1);
+  env.advance(1000);
+  assert.strictEqual(n, 2);
+  assert.strictEqual(env.timers.size, 1);
+});
+
+test("hiding stops the timer; a short hide does not refetch on show", () => {
+  const env = makeEnv(); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.advance(1000); assert.strictEqual(n, 1);
+  env.setHidden(true);
+  assert.strictEqual(env.timers.size, 0);
+  env.advance(200);
+  env.setHidden(false);
+  assert.strictEqual(n, 1);
+  env.advance(800);
+  assert.strictEqual(n, 2);
+});
+
+test("a page outside an iframe counts as active", () => {
+  const env = makeEnv({ framed: false }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.advance(1000);
+  assert.strictEqual(n, 1);
+  assert.strictEqual(env.parent.posted.length, 0);
+});
+
+test("a framed page asks the shell, and polls only while its tab is active", () => {
+  const env = makeEnv({ framed: true, id: "table-frame" }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  assert.deepStrictEqual(env.parent.posted, [{ type: "frc-hello" }]);
+  env.advance(3000);
+  assert.strictEqual(n, 0);
+  env.tab("table-frame");
+  assert.strictEqual(n, 1);
+  env.advance(1000); assert.strictEqual(n, 2);
+  env.tab("map-frame");
+  env.advance(5000); assert.strictEqual(n, 2);
+});
+
+test("messages from another origin are ignored", () => {
+  const env = makeEnv({ framed: true, id: "a" }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.tab("a", "http://evil");
+  env.advance(2000);
+  assert.strictEqual(n, 0);
+});
+
+test("period 0 never polls; stop() ends polling; switching intervals never stacks timers", () => {
+  const env = makeEnv(); let n = 0;
+  let p = pollWhileVisible(() => n++, 0, env);
+  env.advance(10000); assert.strictEqual(n, 0); assert.strictEqual(env.timers.size, 0);
+  p.stop();
+  p = pollWhileVisible(() => n++, 1000, env);
+  p.stop();
+  p = pollWhileVisible(() => n++, 2000, env);
+  assert.strictEqual(env.timers.size, 1);
+  env.advance(4000);
+  assert.strictEqual(n, 2);
+  p.stop();
+  assert.strictEqual(env.timers.size, 0);
+  env.setHidden(true); env.setHidden(false);
+  env.advance(10000);
+  assert.strictEqual(n, 2);
+});
+
+test("a stale mark taken while hidden refetches exactly once on show", () => {
+  const env = makeEnv(); let n = 0;
+  const r = refetchWhenLive(() => n++, env);
+  r.request(); assert.strictEqual(n, 1);
+  env.setHidden(true);
+  r.request(); r.request();
+  assert.strictEqual(n, 1);
+  env.setHidden(false);
+  assert.strictEqual(n, 2);
+  env.setHidden(true); env.setHidden(false);
+  assert.strictEqual(n, 2);
+});
+
+test("stale mark on an inactive tab refetches when the tab turns active", () => {
+  const env = makeEnv({ framed: true, id: "map-frame" }); let n = 0;
+  const r = refetchWhenLive(() => n++, env);
+  r.request(); assert.strictEqual(n, 0);
+  env.tab("map-frame"); assert.strictEqual(n, 1);
+});

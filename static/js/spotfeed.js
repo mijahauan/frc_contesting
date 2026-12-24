@@ -159,4 +159,95 @@ function minuteOf(label) {
   return Date.UTC(2000 + +m[1], m[2] - 1, +m[3], +m[4], +m[5]) / 1000;
 }
 
-if (typeof module !== "undefined") module.exports = { decodeSpots, SPOT_KEYS, SpotFeed };
+/**
+ * Visibility-aware polling.
+ *
+ * A page counts as "live" when its document is visible and, if it sits in an
+ * iframe of the combined view, its tab is the active one.  A page opened on
+ * its own (no parent window) is always active.  A framed page learns its
+ * state from the shell's {type:"frc-tab", active:<frame id>} messages, and
+ * asks for the current one at start with {type:"frc-hello"}; until the shell
+ * answers it counts as inactive.
+ *
+ * env is for tests; pages use the defaults.
+ */
+function pageEnv(env) {
+  if (env) return env;
+  return { document, window, setTimeout: (f, ms) => setTimeout(f, ms),
+           clearTimeout: t => clearTimeout(t), now: () => Date.now() };
+}
+
+const _activities = new WeakMap();
+
+function pageActivity(env) {
+  env = pageEnv(env);
+  if (_activities.has(env)) return _activities.get(env);
+  const doc = env.document, win = env.window;
+  const framed = !!win.parent && win.parent !== win;
+  let tabActive = !framed;
+  const subs = new Set();
+  const live = () => !doc.hidden && tabActive;
+  const notify = () => { for (const f of [...subs]) f(live()); };
+  let myId = null;
+  try { myId = win.frameElement ? win.frameElement.id : null; } catch (e) { /* cross-origin */ }
+  doc.addEventListener("visibilitychange", notify);
+  if (framed) {
+    win.addEventListener("message", ev => {
+      const origin = win.location && win.location.origin;
+      if (origin && ev.origin !== origin) return;
+      if (!ev.data || ev.data.type !== "frc-tab") return;
+      const was = tabActive;
+      tabActive = ev.data.active === myId;
+      if (tabActive !== was) notify();
+    });
+    try { win.parent.postMessage({ type: "frc-hello" }, (win.location && win.location.origin) || "*"); }
+    catch (e) { /* no shell to answer */ }
+  }
+  const act = { live, subscribe(f) { subs.add(f); return () => subs.delete(f); } };
+  _activities.set(env, act);
+  return act;
+}
+
+/**
+ * Run fn every periodMs, but only while the page is live.  On becoming live
+ * again, run it once at once if the last run lies a full period back.
+ * One timer at most.  periodMs <= 0 means no polling.  Returns {stop()}.
+ */
+function pollWhileVisible(fn, periodMs, env) {
+  env = pageEnv(env);
+  const act = pageActivity(env);
+  let timer = null, last = env.now(), stopped = false;
+  const clear = () => { if (timer !== null) { env.clearTimeout(timer); timer = null; } };
+  const run = () => { last = env.now(); fn(); };
+  function arm() {
+    clear();
+    if (stopped || !(periodMs > 0) || !act.live()) return;
+    timer = env.setTimeout(() => { timer = null; run(); arm(); }, Math.max(0, last + periodMs - env.now()));
+  }
+  const unsub = act.subscribe(isLive => {
+    if (stopped) return;
+    if (!isLive) { clear(); return; }
+    if (periodMs > 0 && env.now() - last >= periodMs) run();
+    arm();
+  });
+  arm();
+  return { stop() { stopped = true; clear(); unsub(); } };
+}
+
+/**
+ * For refetches a page is asked to do (another frame changed a setting):
+ * request() runs fn now when the page is live; otherwise it marks the page
+ * stale and fn runs once when the page becomes live.  Returns {request, stop}.
+ */
+function refetchWhenLive(fn, env) {
+  env = pageEnv(env);
+  const act = pageActivity(env);
+  let stale = false;
+  const unsub = act.subscribe(isLive => { if (isLive && stale) { stale = false; fn(); } });
+  return {
+    request() { if (act.live()) { stale = false; fn(); } else stale = true; },
+    stop() { unsub(); },
+  };
+}
+
+if (typeof module !== "undefined") module.exports = { decodeSpots, SPOT_KEYS, SpotFeed, pollWhileVisible, refetchWhenLive };
