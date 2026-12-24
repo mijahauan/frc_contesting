@@ -222,3 +222,13 @@ def test_sink_error_during_migration_is_not_a_store_error(tmp_path):
     assert d._connect_store()
     assert d.store_health == 'ok' and not (d.last_error or '').startswith('store:')
     assert d.cursor.load() == 0                        # the refill stays planned
+
+
+def test_migration_log_says_the_old_file_can_be_deleted(tmp_path, caplog):
+    import logging
+    d, path = migrated_daemon(tmp_path, [])
+    with caplog.at_level(logging.WARNING):
+        assert d._connect_store()
+    msg = next(r.getMessage() for r in caplog.records if 'old-schema' in r.getMessage())
+    assert d.store.migrated_from in msg
+    assert 'can be deleted' in msg

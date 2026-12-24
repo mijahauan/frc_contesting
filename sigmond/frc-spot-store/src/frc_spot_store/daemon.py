@@ -145,8 +145,11 @@ class Daemon:
                                        self.cfg['store']['retention_days'],
                                        on_migrate=self._plan_refill)
                 if self.store.migrated_from:
-                    log.warning('old-schema spots database moved to %s; refilling %s from the sink',
-                                self.store.migrated_from, self.cfg['store']['path'])
+                    log.warning('old-schema spots database moved to %s; refilling %s from the sink.  '
+                                'Nothing reads the old file: once the dashboard looks right, '
+                                '%s (and any -wal / -shm beside it) can be deleted',
+                                self.store.migrated_from, self.cfg['store']['path'],
+                                self.store.migrated_from)
                     with self.lock:
                         self.last_id = 0
             self.store.ping()
