@@ -2,9 +2,9 @@
 Native config for frc-dashboard (CLIENT-CONTRACT §1).
 
 /etc/frc-dashboard/frc-dashboard-config.toml holds only the web-server knobs.
-Station identity defaults to sigmond's coordination.env (STATION_*), and the
-MongoDB connection comes from /etc/frc-contesting/mongodb.env — the same
-credentials frc-spot-store writes with.
+Station identity defaults to sigmond's coordination.env (STATION_*).  The
+spots come from the SQLite file frc-spot-store writes (FRC_SPOTS_DB, default
+/var/lib/frc/spots.db), which the app opens read-only.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 CLIENT = 'frc-dashboard'
 CONFIG_PATH = Path(os.environ.get('FRC_DASHBOARD_CONFIG', f'/etc/{CLIENT}/{CLIENT}-config.toml'))
-MONGODB_ENV_PATH = Path('/etc/frc-contesting/mongodb.env')
+SPOTS_DB_DEFAULT = '/var/lib/frc/spots.db'
 COORDINATION_ENV_PATH = Path('/etc/sigmond/coordination.env')
 
 # sigmond/frc-dashboard/src/frc_dashboard/config.py → repository root
@@ -130,12 +130,9 @@ def read_env_file(path: Path) -> dict:
 def app_environment(cfg: dict) -> dict:
     """Environment for the Flask app (see app.py / .env.example)."""
     env = dict(os.environ)
-    if not env.get('MONGODB_PASSWORD'):
-        try:
-            env.update({k: v for k, v in read_env_file(MONGODB_ENV_PATH).items()
-                        if k not in env})
-        except OSError:
-            pass
+    # Per-instance override: FRC_SPOTS_DB in /etc/frc-dashboard/env/<instance>.env
+    # (match frc-spot-store's [store] path if that was moved).
+    env.setdefault('FRC_SPOTS_DB', SPOTS_DB_DEFAULT)
     call, grid = station(cfg)
     env['RECEIVER_CALLSIGN'] = call
     if grid:

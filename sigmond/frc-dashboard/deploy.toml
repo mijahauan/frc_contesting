@@ -2,8 +2,8 @@
 #
 # Serves the Frankford Radio Club contesting/DXing dashboard (the Flask app
 # at the root of the frc_contesting repository — map, table and combined
-# views) from the wspr_db.spots MongoDB collection that frc-spot-store fills
-# with ka9q-radio WSPR / FT8 / FT4 spots.  The app runs unmodified under
+# views) from the SQLite spots database (/var/lib/frc/spots.db) that
+# frc-spot-store fills with ka9q-radio WSPR / FT8 / FT4 spots.  The app runs unmodified under
 # gunicorn; this client adds sigmond lifecycle, station identity and the
 # §13 control socket around it.
 

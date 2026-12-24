@@ -1,6 +1,7 @@
 # frc-dashboard configuration — see config/help.toml for field docs.
-# Station identity defaults to /etc/sigmond/coordination.env (STATION_*);
-# MongoDB credentials come from /etc/frc-contesting/mongodb.env.
+# Station identity defaults to /etc/sigmond/coordination.env (STATION_*).
+# Spots are read from /var/lib/frc/spots.db (frc-spot-store); to move it, set
+# FRC_SPOTS_DB in /etc/frc-dashboard/env/default.env.
 
 [server]
 bind = "0.0.0.0"

@@ -3,10 +3,10 @@ frc-dashboard daemon: supervise gunicorn serving the unchanged Flask app.
 
 The Flask app (app.py / web-ft.py at the repository root) is run exactly as
 documented in README.md (`gunicorn web-ft:app`).  This wrapper only:
-  * feeds it RECEIVER_* from sigmond's station identity and MONGODB_* from
-    /etc/frc-contesting/mongodb.env,
+  * feeds it RECEIVER_* from sigmond's station identity and FRC_SPOTS_DB
+    (frc-spot-store's SQLite file),
   * exposes the CLIENT-CONTRACT §13 control socket, and
-  * probes the app over HTTP and MongoDB so /status reflects real health.
+  * probes the app over HTTP and the spots database so /status reflects real health.
 """
 
 from __future__ import annotations
@@ -42,13 +42,12 @@ class Daemon:
         self.child: subprocess.Popen | None = None
         self.lock = threading.Lock()
         self.http_ok: bool | None = None
-        self.mongo_ok: bool | None = None
+        self.db_ok: bool | None = None
         self.spot_count: int | None = None
         self.latest_spot: str | None = None
         self.last_probe: float | None = None
         self.last_error: str | None = None
         self.restarts = 0
-        self._mongo = None
         from .waterfall import WaterfallManager, fullspan_edges
         from .listen import ListenManager
         self.waterfall = WaterfallManager(cfg, station_env('SIGMOND_RADIOD_STATUS'))
@@ -66,7 +65,7 @@ class Daemon:
         now = time.time()
         with self.lock:
             alive = self.child is not None and self.child.poll() is None
-            state = 'running' if alive and self.http_ok and self.mongo_ok else (
+            state = 'running' if alive and self.http_ok and self.db_ok else (
                 'starting' if alive and self.http_ok is None else 'degraded')
             call, grid = station(self.cfg)
             return {
@@ -83,8 +82,9 @@ class Daemon:
                     'ok': self.http_ok,
                     'restarts': self.restarts,
                 },
-                'mongodb': {
-                    'ok': self.mongo_ok,
+                'spots_db': {
+                    'path': self.env['FRC_SPOTS_DB'],
+                    'ok': self.db_ok,
                     'spots': self.spot_count,
                     'latest_spot': self.latest_spot,
                 },
@@ -108,10 +108,10 @@ class Daemon:
             f"frc_dashboard_up {1 if snap['state'] == 'running' else 0}",
             '# TYPE frc_dashboard_http_ok gauge',
             f"frc_dashboard_http_ok {1 if snap['http']['ok'] else 0}",
-            '# TYPE frc_dashboard_mongodb_ok gauge',
-            f"frc_dashboard_mongodb_ok {1 if snap['mongodb']['ok'] else 0}",
+            '# TYPE frc_dashboard_spots_db_ok gauge',
+            f"frc_dashboard_spots_db_ok {1 if snap['spots_db']['ok'] else 0}",
             '# TYPE frc_dashboard_spots gauge',
-            f"frc_dashboard_spots {snap['mongodb']['spots'] or 0}",
+            f"frc_dashboard_spots {snap['spots_db']['spots'] or 0}",
             '# TYPE frc_dashboard_gunicorn_restarts_total counter',
             f"frc_dashboard_gunicorn_restarts_total {snap['http']['restarts']}",
         ]) + '\n'
@@ -147,7 +147,7 @@ class Daemon:
         return flag in out
 
     def _probe(self) -> None:
-        http_ok = mongo_ok = False
+        http_ok = db_ok = False
         err = None
         try:
             with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/config', timeout=10) as r:
@@ -156,27 +156,25 @@ class Daemon:
             err = f'http: {e}'
         count = latest = None
         try:
-            if self._mongo is None:
-                from pymongo import MongoClient
-                from urllib.parse import quote_plus
-                e = self.env
-                uri = (f"mongodb://{quote_plus(e['MONGODB_USERNAME'])}:{quote_plus(e['MONGODB_PASSWORD'])}"
-                       f"@{e.get('MONGODB_HOST', '127.0.0.1')}:{e.get('MONGODB_PORT', '27017')}/?authSource=admin")
-                self._mongo = MongoClient(uri, serverSelectionTimeoutMS=3000,
-                                          connectTimeoutMS=3000, socketTimeoutMS=5000,
-                                          appname='frc-dashboard-probe')
-            coll = self._mongo[self.env.get('MONGODB_DATABASE', 'wspr_db')]['spots']
-            count = coll.estimated_document_count()
-            doc = coll.find_one({}, sort=[('date', -1), ('time', -1)],
-                                projection={'date': 1, 'time': 1})
-            if doc:
-                latest = f"{doc.get('date')} {doc.get('time')}"
-            mongo_ok = True
+            import sqlite3
+            from contextlib import closing
+            from urllib.parse import quote
+            path = self.env['FRC_SPOTS_DB']
+            if not os.path.exists(path):
+                raise FileNotFoundError(f'{path} not found')
+            with closing(sqlite3.connect(f'file:{quote(path)}?mode=ro', uri=True, timeout=3)) as con:
+                # Row-id span: an estimate, like estimated_document_count(),
+                # without a full count(*) scan every probe.
+                lo, hi = con.execute('SELECT min(id), max(id) FROM spots').fetchone()
+                count = 0 if hi is None else hi - lo + 1
+                row = con.execute('SELECT date, time FROM spots ORDER BY ts DESC LIMIT 1').fetchone()
+            if row:
+                latest = f'{row[0]} {row[1]}'
+            db_ok = True
         except Exception as e:
-            msg = str(e).split(', Timeout:')[0]
-            err = (err + '; ' if err else '') + f'mongodb: {msg}'
+            err = (err + '; ' if err else '') + f'spots_db: {e}'
         with self.lock:
-            self.http_ok, self.mongo_ok = http_ok, mongo_ok
+            self.http_ok, self.db_ok = http_ok, db_ok
             self.spot_count, self.latest_spot = count, latest
             self.last_probe = time.time()
             self.last_error = err
@@ -214,7 +212,7 @@ class Daemon:
         }
 
     def _probe_loop(self) -> None:
-        """Health probes on their own thread so a slow HTTP/MongoDB answer
+        """Health probes on their own thread so a slow HTTP/database answer
         never delays gunicorn supervision or shutdown."""
         if self.stop.wait(5):
             return
@@ -274,6 +272,4 @@ class Daemon:
                 os.unlink(CONTROL_SOCKET)
             except OSError:
                 pass
-        if self._mongo is not None:
-            self._mongo.close()
         return 0
