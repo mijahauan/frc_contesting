@@ -183,16 +183,18 @@ def fetch_spots_for_table(last_interval=15):
     return _stream(con, rows, '{"v":1,"fields":' + _encode(TABLE_FIELDS) + ',"rows":[', encode, start)
 
 
-def spots_for_indicators(minutes):
+def spot_bins(minutes, bin_sec=900):
     """
-    Spots of the last `minutes` for services/psws.py spot_indicators(): an
-    iterator of dicts with grid, frequency, and the old YYMMDD date and HHMM
-    time strings, derived from ts.
+    The last `minutes` of spots, counted by SQLite for services/psws.py
+    spot_indicators(): an iterator of (frequency, grid, bin, count), one row
+    per distinct frequency, grid and bin (bin = ts // bin_sec).  A window
+    holds a few hundred such rows, not one per spot.  The band comes from
+    frequency (the caller maps it), not from the stored band column, so the
+    result cannot depend on which version wrote a row.
     """
-    labels = {}
-    for grid, freq, ts in query_spots(minutes, ('grid', 'frequency', 'ts')):
-        date, hhmm = _minute_label(labels, ts).split(' ')
-        yield {'grid': grid, 'frequency': freq, 'date': date, 'time': hhmm}
+    sql = ('SELECT frequency, grid, ts / ? AS bin, count(*) FROM spots WHERE ts >= ? '
+           'GROUP BY frequency, grid, bin')
+    return _iter_rows(current_app.config['SPOTS_DB'], sql, (bin_sec, _window_start(minutes)), False)
 
 
 def fetch_spots_for_map(last_interval=15):

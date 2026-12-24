@@ -57,12 +57,12 @@ def test_doppler_series_latest_and_disturbed(tmp_path):
 
 def test_spot_indicators_count_and_farthest():
     psws._cache.clear()
-    now = datetime.now(timezone.utc)
-    stamp = now.strftime('%y%m%d'), now.strftime('%H%M')
-    docs = [
-        {'grid': 'IO91wm', 'frequency': 14.0956, 'date': stamp[0], 'time': stamp[1]},   # London ~5,600 km
-        {'grid': 'FN31pr', 'frequency': 14.0956, 'date': stamp[0], 'time': stamp[1]},   # New England
-        {'grid': 'bad', 'frequency': 14.0956, 'date': stamp[0], 'time': stamp[1]},
+    now = int(time.time())
+    k = now // 900
+    rows = [                                   # (frequency, grid, bin, count), as spot_bins gives
+        (14.0956, 'IO91wm', k, 1),             # London ~5,600 km
+        (14.0956, 'FN31pr', k, 1),             # New England
+        (14.0956, 'bad', k, 1),
     ]
     import maidenhead
 
@@ -70,7 +70,7 @@ def test_spot_indicators_count_and_farthest():
         if g == 'bad':
             raise ValueError('bad grid')
         return maidenhead.to_location(g)
-    out = psws.spot_indicators(lambda mins: iter(docs), 'FN21ej', to_loc,
+    out = psws.spot_indicators(lambda mins: iter(rows), 'FN21ej', to_loc,
                                lambda f: '20m' if 14 <= f < 14.35 else 'Unknown')
     assert out['available']
     t, n, km = out['bands']['20m'][-1]
