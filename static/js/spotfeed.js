@@ -34,6 +34,28 @@ function decodeSpots(json) {
 }
 
 /**
+ * The time window in minutes from the page's window box: a whole number from
+ * 1 to 1440, what the server accepts.  An empty, zero or unreadable value
+ * gives fallback, as the pages always did.
+ */
+const WINDOW_MAX_MIN = 1440;
+
+function windowMinutes(value, fallback) {
+  const n = Number(value);
+  if (!n || !Number.isFinite(n)) return fallback;
+  return Math.min(WINDOW_MAX_MIN, Math.max(1, Math.round(n)));
+}
+
+// windowMinutes() of the box's value; a value it had to clamp (2000, 7.5)
+// is written back, so the box shows the window the page fetched.
+function readWindow(box, fallback) {
+  const m = windowMinutes(box.value, fallback);
+  const n = Number(box.value);
+  if (n && Number.isFinite(n) && n !== m) box.value = String(m);
+  return m;
+}
+
+/**
  * SpotFeed: one page's spots for a window, kept current by asking the server
  * only for spots it lacks.
  *
@@ -292,4 +314,4 @@ function refetchWhenLive(fn, env, key) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = { decodeSpots, SPOT_KEYS, SpotFeed, pollWhileVisible, refetchWhenLive, _resetDefaultEnv };
+if (typeof module !== "undefined") module.exports = { decodeSpots, SPOT_KEYS, SpotFeed, windowMinutes, readWindow, pollWhileVisible, refetchWhenLive, _resetDefaultEnv };

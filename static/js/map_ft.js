@@ -483,7 +483,7 @@ function pathHtml(rec) {
 async function fetchSpots() {
   setStatus('checking', 'Checking…');
 
-  const lastInterval = document.getElementById("lastInterval").value || CONFIG.defaults.lastInterval;
+  const lastInterval = readWindow(document.getElementById("lastInterval"), CONFIG.defaults.lastInterval);
 
   try {
     spotFeed.setMinutes(lastInterval);
@@ -613,7 +613,7 @@ function renderMapFilters() {
   const spotInfo = document.getElementById("spot-info");
   if (spotInfo) {
     const countryName = selectedCountry || "all countries";
-    const readableDate = `${document.getElementById("lastInterval").value || CONFIG.defaults.lastInterval} minutes`;
+    const readableDate = `${windowMinutes(document.getElementById("lastInterval").value, CONFIG.defaults.lastInterval)} minutes`;
     spotInfo.textContent = `Found ${mapped} spot${mapped !== 1 ? "s" : ""} from ${countryName} for last ${readableDate} on ${describeBandSel(bandSel)}`;
   }
 }
@@ -748,6 +748,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // refetch (Update forces the same full refresh). Every other filter is a
   // pure client-side re-render of the cached spots — see renderMapFilters().
   function onIntervalChange() {
+    readWindow(intervalInput, CONFIG.defaults.lastInterval);   // clamp before saving
     persistFilterState();
     fetchSpots();
   }

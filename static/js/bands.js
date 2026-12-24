@@ -100,9 +100,10 @@ const spotFeed = new SpotFeed("spots", BV.HOUR);
 
 async function fetchSpots() {
   setStatus("checking", "Checking…");
+  const mins = windowMin();           // clamps the box before persist() saves it
   persist();
   try {
-    spotFeed.setMinutes(Math.max(BV.HOUR, windowMin()));
+    spotFeed.setMinutes(Math.max(BV.HOUR, mins));
     await spotFeed.refresh();
     const raw = spotFeed.spots;
     const rx0 = raw.find(s => Number.isFinite(s.rx_lat));
@@ -122,8 +123,9 @@ async function fetchSpots() {
   }
 }
 
+// The window box, clamped to 1..1440 whole minutes (spotfeed.js).
 function windowMin() {
-  return Number(document.getElementById("lastInterval").value) || CONFIG.defaults.lastInterval;
+  return readWindow(document.getElementById("lastInterval"), CONFIG.defaults.lastInterval);
 }
 
 function shownBands() {

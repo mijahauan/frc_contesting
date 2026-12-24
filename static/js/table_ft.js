@@ -84,7 +84,7 @@ function setLastUpdated() {
 
   async function fetchSpots() {
     setStatus('checking', 'Checking…');
-    const mins = Number(document.getElementById("lastInterval").value) || CONFIG.defaults.lastInterval;
+    const mins = readWindow(document.getElementById("lastInterval"), CONFIG.defaults.lastInterval);
     persistTableState();
 
     try {
@@ -101,7 +101,7 @@ function setLastUpdated() {
   }
 
   function renderTable() {
-    const mins = Number(document.getElementById("lastInterval").value) || CONFIG.defaults.lastInterval;
+    const mins = windowMinutes(document.getElementById("lastInterval").value, CONFIG.defaults.lastInterval);
     const threshold = Number(document.getElementById("threshold").value) || CONFIG.defaults.threshold;
 
     const now = Date.now();

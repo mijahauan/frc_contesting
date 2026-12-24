@@ -168,8 +168,8 @@ const spotFeed = new SpotFeed("spots", CONFIG.defaults.lastInterval);
 
 async function fetchSpots() {
   setStatus("checking", "Checking…");
+  const mins = readWindow(document.getElementById("lastInterval"), CONFIG.defaults.lastInterval);
   persist();
-  const mins = Number(document.getElementById("lastInterval").value) || CONFIG.defaults.lastInterval;
   try {
     spotFeed.setMinutes(mins);
     await spotFeed.refresh();
