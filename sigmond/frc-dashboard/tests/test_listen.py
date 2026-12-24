@@ -203,3 +203,30 @@ def test_idle_expiry_closes_control_and_join_races_are_safe(mgr, monkeypatch):
     mgr._close_control_if_idle()
     assert mgr.control is not None
     mgr.close(sid)
+
+
+def test_concurrent_leaves_release_both_channels_and_close_control_once(mgr, monkeypatch):
+    closed = []
+    monkeypatch.setattr(FakeControl, 'close', lambda self: closed.append(self))
+    a = mgr.open('14225000', 'usb')[1]['sid']
+    b = mgr.open('7100000', 'lsb')[1]['sid']
+    ssrc_a, ssrc_b = mgr.listeners[a].ssrc, mgr.listeners[b].ssrc
+    ctl = mgr.control
+    in_a, go_a = threading.Event(), threading.Event()
+    real = mgr._release_channel
+
+    def slow_release(lst):
+        if lst.ssrc == ssrc_a:
+            in_a.set()                       # A is inside _destroy ...
+            assert go_a.wait(5)              # ... until B has fully left
+        real(lst)
+    monkeypatch.setattr(mgr, '_release_channel', slow_release)
+    ta = threading.Thread(target=mgr.close, args=(a,))
+    ta.start()
+    assert in_a.wait(5)
+    mgr.close(b)                             # B empties the listener set
+    assert not mgr.listeners and closed == [] and mgr.control is ctl
+    go_a.set()
+    ta.join(5)
+    assert sorted(ctl.removed) == sorted([ssrc_a, ssrc_b])
+    assert closed == [ctl] and mgr.control is None

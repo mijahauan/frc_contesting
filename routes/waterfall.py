@@ -75,7 +75,12 @@ def _spectrum_relay(endpoint, what):
                         'error': f'{what} service unavailable ({e.__class__.__name__}); '
                                  'it runs inside the frc-dashboard sigmond service'}), 503
     # The supervisor already sends JSON; pass its bytes through (no parse and
-    # re-serialise of a multi-MB body).
+    # re-serialise of a multi-MB body).  An empty or non-JSON body (e.g. an
+    # error page) takes the old 503 path the pages know how to show.
+    if body.lstrip()[:1] not in (b'{', b'['):
+        return jsonify({'running': False,
+                        'error': f'{what} service unavailable (ValueError); '
+                                 'it runs inside the frc-dashboard sigmond service'}), 503
     return Response(body, status=status, mimetype='application/json')
 
 
