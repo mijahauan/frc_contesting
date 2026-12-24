@@ -159,20 +159,66 @@ def test_defaults_seven_days_and_fifteen_second_poll(tmp_path):
     assert load_config(old)['store']['retention_days'] == 3
 
 
-def test_migrated_store_restarts_cursor_at_oldest_sink_row(tmp_path):
-    import os
+def migrated_daemon(tmp_path, rows):
     from test_store import make_v1
     path = tmp_path / 'frc' / 'spots.db'
     make_v1(str(path)).close()
-    rows = [SinkRow(40, 'psk', FT8), SinkRow(41, 'wspr', wspr(-20)), SinkRow(42, 'wspr', wspr(-20, 'K1ABC'))]
     cfg = deep_merge(DEFAULTS, {'state': {'dir': str(tmp_path)},
                                 'store': {'path': str(path)},
                                 'station': {'rx_callsign': 'W3USR/06'}})
     d = Daemon(cfg)
     d.sink = FakeSink(rows)
     d.cursor.save(9999)           # the old store's cursor, far past the oldest row
+    return d, path
+
+
+def test_migrated_store_refills_from_the_start_of_the_sink(tmp_path):
+    import os
+    # wspr keeps ~24 h, psk ~1 h: psk's oldest row sits far above wspr's.
+    rows = [SinkRow(10, 'wspr', wspr(-20)), SinkRow(11, 'wspr', wspr(-20, 'K1ABC')),
+            SinkRow(500, 'psk', FT8)]
+    d, path = migrated_daemon(tmp_path, rows)
     assert d._connect_store()
-    assert d.last_id == 39 and d.cursor.load() == 39
+    assert d.last_id == 0 and d.cursor.load() == 0
     d._drain()
-    assert d.store.count() == 3 and d.last_id == 42
+    assert d.store.count() == 3 and d.last_id == 500
     assert any('.v1-' in p for p in os.listdir(path.parent))
+    # Nothing was lost: no gap warning for either target.
+    assert d.counters.get('gap_psk', 0) == 0 and d.counters.get('gap_wspr', 0) == 0
+
+
+def test_crash_after_rename_still_refills_on_next_start(tmp_path, monkeypatch):
+    from frc_spot_store import store as store_mod
+    rows = [SinkRow(10, 'wspr', wspr(-20)), SinkRow(11, 'wspr', wspr(-20, 'K1ABC')),
+            SinkRow(500, 'psk', FT8)]
+    d, path = migrated_daemon(tmp_path, rows)
+    d.cursor.save(450)            # old store had read wspr, not yet psk 500
+    real = store_mod.SpotStore.ensure_indexes
+
+    def crash(self):
+        real(self)                # the new file now carries user_version 2
+        raise RuntimeError('killed after the rename, before the cursor reset')
+
+    monkeypatch.setattr(store_mod.SpotStore, 'ensure_indexes', crash)
+    assert not d._connect_store()                      # the process dies here
+    monkeypatch.setattr(store_mod.SpotStore, 'ensure_indexes', real)
+    d2 = Daemon(d.cfg)                                 # systemd restarts it
+    d2.sink = FakeSink(rows)
+    assert d2._connect_store()
+    d2._init_cursor()
+    d2._drain()
+    assert d2.store.count() == 3 and d2.last_id == 500
+
+
+class BrokenSink(FakeSink):
+    def _fail(self, *a):
+        raise sqlite3.OperationalError('unable to open database file')
+    fetch = id_bounds = table_max_id = min_ids = _fail
+
+
+def test_sink_error_during_migration_is_not_a_store_error(tmp_path):
+    d, _ = migrated_daemon(tmp_path, [])
+    d.sink = BrokenSink([])
+    assert d._connect_store()
+    assert d.store_health == 'ok' and not (d.last_error or '').startswith('store:')
+    assert d.cursor.load() == 0                        # the refill stays planned

@@ -271,3 +271,35 @@ def test_old_schema_rows_still_in_the_wal_move_with_it(tmp_path):
     old = sqlite3.connect(f'file:{st.migrated_from}?mode=ro', uri=True)
     assert sorted(r[0] for r in old.execute('SELECT callsign FROM spots')) == ['INWAL', 'OLD1']
     old.close()
+
+
+def test_expire_after_long_outage_works_in_bounded_chunks(tmp_path):
+    st = make_store(tmp_path, retention_days=7)
+    st.expire_chunk_rows, st.expire_max_rows, st.vacuum_chunk_pages = 1000, 5000, 16
+    now = datetime.now(timezone.utc)
+    st._last_expire = time.time()
+    # 14 days of spots down to now: 12,000 rows, about 6,000 older than 7 days.
+    docs = [doc(callsign=f'K{i}X', time=(now - timedelta(days=14) + timedelta(seconds=100.8 * i)).isoformat())
+            for i in range(12000)]
+    st.write(docs)
+    old = st.conn.execute('SELECT count(*) FROM spots WHERE ts < ?',
+                          (int(time.time()) - 7 * 86400,)).fetchone()[0]
+    assert old > 5000
+    trace = []
+    st.conn.set_trace_callback(trace.append)
+    first = st.expire()
+    st.conn.set_trace_callback(None)
+    assert first == 5000                               # one call does a bounded amount
+    deletes = [i for i, t in enumerate(trace) if t.lstrip().upper().startswith('DELETE')]
+    commits = [i for i, t in enumerate(trace) if t.strip().upper() == 'COMMIT']
+    assert len(deletes) == 5
+    # A commit follows every chunk before the next one starts.
+    assert all(any(a < c < b for c in commits) for a, b in zip(deletes, deletes[1:]))
+    vac = [t for t in trace if 'incremental_vacuum(16)' in t.replace(' ', '')]
+    assert vac and not any(t.strip().lower() == 'pragma incremental_vacuum' for t in trace)
+    # Ingest keeps moving: later writes finish the backlog without waiting an hour.
+    for _ in range(50):
+        st.write([])
+    assert st.conn.execute('SELECT count(*) FROM spots WHERE ts < ?',
+                           (int(time.time()) - 7 * 86400,)).fetchone()[0] == 0
+    assert st.conn.execute('PRAGMA freelist_count').fetchone()[0] == 0

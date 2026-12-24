@@ -75,9 +75,6 @@ class Daemon:
         self.store_health = 'unknown'
         self.lag_rows = 0
         self._gaps_reported: set[tuple[str, int]] = set()
-        # Set when the store set an old-schema file aside: the cursor then
-        # restarts at the oldest sink row, to refill the new, empty file.
-        self._refill = False
 
     # ---------------------------------------------------------------- state
     def snapshot(self) -> dict:
@@ -145,15 +142,15 @@ class Daemon:
         try:
             if self.store is None:
                 self.store = SpotStore(self.cfg['store']['path'],
-                                       self.cfg['store']['retention_days'])
+                                       self.cfg['store']['retention_days'],
+                                       on_migrate=self._plan_refill)
                 if self.store.migrated_from:
                     log.warning('old-schema spots database moved to %s; refilling %s from the sink',
                                 self.store.migrated_from, self.cfg['store']['path'])
-                    self._refill = True
+                    with self.lock:
+                        self.last_id = 0
             self.store.ping()
             self.store.ensure_indexes()
-            if self._refill:
-                self._restart_at_oldest()
             self.store_health = 'ok'
             return True
         except Exception as e:  # sqlite3.Error, or OSError creating the directory
@@ -167,14 +164,17 @@ class Daemon:
                 self.store = None
             return False
 
-    def _restart_at_oldest(self) -> None:
-        lo, _ = self.sink.id_bounds()
-        start = max(lo - 1, 0)
-        self.cursor.save(start)
-        with self.lock:
-            self.last_id = start
-        self._refill = False
-        log.info('cursor restarted after sink id %d (oldest spot row %d)', start, lo)
+    def _plan_refill(self) -> None:
+        """Before the store sets an old file aside: restart the cursor at 0.
+
+        Saved first, so a crash after the rename still refills on the next
+        start.  Cursor 0 re-reads everything still in the sink, and the gap
+        check skips it (psk's oldest row sits far above wspr's, which a cursor
+        at wspr's oldest row would report as a psk gap).  No sink access
+        here, so a sink failure never shows up as a store failure.
+        """
+        self.cursor.save(0)
+        log.info('cursor reset to 0 to refill the new spots database')
 
     def _init_cursor(self) -> None:
         saved = self.cursor.load()

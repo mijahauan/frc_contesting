@@ -98,15 +98,32 @@ def _set_aside(path: str) -> str:
 
 
 class SpotStore:
-    def __init__(self, path: str, retention_days: int):
+    # expire() bounds: rows per DELETE transaction, rows per call, and pages
+    # per incremental_vacuum step and per call.  After a long outage one
+    # sweep would otherwise delete days of rows in one transaction, stall
+    # ingest and swell the WAL; the remainder runs on the next write() calls.
+    expire_chunk_rows = 5000
+    expire_max_rows = 50000
+    vacuum_chunk_pages = 256
+    vacuum_max_pages = 4096
+
+    def __init__(self, path: str, retention_days: int, on_migrate=None):
+        """on_migrate(), when given, runs before an old-schema file is set
+        aside: the daemon saves its cursor reset there, so a crash at any
+        later point still refills the new file on the next start."""
         self.path = path
         self.retention_days = int(retention_days or 0)
         self._schema_ok = False
         self._last_expire = 0.0
+        self._expire_pending = False
         os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
         # An old-schema file is set aside, not converted: the new file starts
         # empty and the daemon refills it from the sink.
-        self.migrated_from = _set_aside(path) if _old_schema(path) else None
+        self.migrated_from = None
+        if _old_schema(path):
+            if on_migrate is not None:
+                on_migrate()
+            self.migrated_from = _set_aside(path)
         self.conn = sqlite3.connect(path, timeout=10)
         # Takes effect only on a new, empty file (before the first table).
         self.conn.execute('PRAGMA auto_vacuum = INCREMENTAL')
@@ -132,26 +149,47 @@ class SpotStore:
     def expire(self, now: float | None = None) -> int:
         """Delete spots older than retention_days (0 keeps forever).  Returns # deleted.
 
-        Then hand the freed pages back to the file system: incremental_vacuum
+        Deletes in chunks of expire_chunk_rows, each its own transaction, and
+        at most expire_max_rows per call.  Then hands the freed pages back to
+        the file system, vacuum_chunk_pages at a time: incremental_vacuum
         moves them to the end of the file, and the checkpoint truncates it.
+        Work left over sets _expire_pending, and the next write() resumes it.
         """
         if self.retention_days <= 0:
             return 0
         cutoff = int((time.time() if now is None else now) - self.retention_days * 86400)
-        with self.conn:
-            n = self.conn.execute('DELETE FROM spots WHERE ts < ?', (cutoff,)).rowcount
-        if n:
-            self.conn.execute('PRAGMA incremental_vacuum').fetchall()
+        deleted = 0
+        more = False
+        while deleted < self.expire_max_rows:
+            n = min(self.expire_chunk_rows, self.expire_max_rows - deleted)
+            with self.conn:
+                k = self.conn.execute(
+                    'DELETE FROM spots WHERE id IN '
+                    '(SELECT id FROM spots WHERE ts < ? ORDER BY ts LIMIT ?)', (cutoff, n)).rowcount
+            deleted += k
+            if k < n:
+                break
+        else:
+            more = True
+        pages = 0
+        while pages < self.vacuum_max_pages and self._free_pages():
+            self.conn.execute(f'PRAGMA incremental_vacuum({int(self.vacuum_chunk_pages)})').fetchall()
             self.conn.commit()
+            pages += self.vacuum_chunk_pages
+        if deleted or pages:
             # PASSIVE: never waits on dashboard readers; a checkpoint they
             # block finishes on a later sweep or SQLite's auto-checkpoint.
             self.conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchall()
-        return n
+        self._expire_pending = more or self._free_pages() > 0
+        return deleted
+
+    def _free_pages(self) -> int:
+        return self.conn.execute('PRAGMA freelist_count').fetchone()[0]
 
     def write(self, docs: list[dict]) -> int:
         """Insert docs by (ts, callsign, mode, band) (first write wins).  Returns # inserted."""
         now = time.time()
-        if now - self._last_expire >= RETENTION_EVERY_SEC:
+        if self._expire_pending or now - self._last_expire >= RETENTION_EVERY_SEC:
             self.expire(now)
             self._last_expire = now
         if not docs:
