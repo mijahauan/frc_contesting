@@ -1,10 +1,9 @@
 """
 Native config for frc-spot-store (CLIENT-CONTRACT §1).
 
-Config lives at /etc/frc-spot-store/frc-spot-store-config.toml.  Station identity and
-MongoDB connection facts are NOT in this file: they come from the environment
-(/etc/sigmond/coordination.env and /etc/frc-contesting/mongodb.env), which the
-systemd unit loads.
+Config lives at /etc/frc-spot-store/frc-spot-store-config.toml.  Station identity
+is NOT in this file: it comes from the environment (/etc/sigmond/coordination.env),
+which the systemd unit loads.  Spots go to the SQLite file in [store].path.
 """
 
 from __future__ import annotations
@@ -13,11 +12,9 @@ import copy
 import os
 import tomllib
 from pathlib import Path
-from urllib.parse import quote_plus
 
 CLIENT = 'frc-spot-store'
 CONFIG_PATH = Path(os.environ.get('FRC_SPOT_STORE_CONFIG', f'/etc/{CLIENT}/{CLIENT}-config.toml'))
-MONGODB_ENV_PATH = Path('/etc/frc-contesting/mongodb.env')
 COORDINATION_ENV_PATH = Path('/etc/sigmond/coordination.env')
 
 DEFAULTS: dict = {
@@ -34,9 +31,10 @@ DEFAULTS: dict = {
         'ft8': True,
         'ft4': True,
     },
-    'mongodb': {
-        'collection': 'spots',
-        # TTL on the `ts` field; 0 disables expiry.
+    'store': {
+        # SQLite file this service owns; frc-dashboard reads it read-only.
+        'path': '/var/lib/frc/spots.db',
+        # Spots older than this are deleted (hourly); 0 keeps forever.
         'retention_days': 30,
     },
     'station': {
@@ -70,6 +68,10 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
             user = tomllib.load(f)
     except FileNotFoundError:
         user = {}
+    # Pre-SQLite configs carry [mongodb] retention_days; keep honouring it.
+    old = user.pop('mongodb', None)
+    if isinstance(old, dict) and 'retention_days' in old:
+        user.setdefault('store', {}).setdefault('retention_days', old['retention_days'])
     return deep_merge(DEFAULTS, user)
 
 
@@ -106,32 +108,6 @@ def read_env_file(path: Path) -> dict:
             k, v = line.split('=', 1)
             env[k.strip()] = v.strip().strip('"').strip("'")
     return env
-
-
-def mongodb_settings() -> dict:
-    """MONGODB_* from the environment, falling back to the shared env file."""
-    keys = ('MONGODB_HOST', 'MONGODB_PORT', 'MONGODB_USERNAME',
-            'MONGODB_PASSWORD', 'MONGODB_DATABASE')
-    env = {k: os.environ[k] for k in keys if os.environ.get(k)}
-    if 'MONGODB_PASSWORD' not in env:
-        try:
-            env = {**read_env_file(MONGODB_ENV_PATH), **env}
-        except OSError:
-            pass
-    return {
-        'host': env.get('MONGODB_HOST', '127.0.0.1'),
-        'port': env.get('MONGODB_PORT', '27017'),
-        'username': env.get('MONGODB_USERNAME'),
-        'password': env.get('MONGODB_PASSWORD'),
-        'database': env.get('MONGODB_DATABASE', 'wspr_db'),
-    }
-
-
-def mongodb_uri(s: dict) -> str:
-    if s.get('username') and s.get('password'):
-        return (f"mongodb://{quote_plus(s['username'])}:{quote_plus(s['password'])}"
-                f"@{s['host']}:{s['port']}/?authSource=admin")
-    return f"mongodb://{s['host']}:{s['port']}"
 
 
 def to_toml(cfg: dict) -> str:

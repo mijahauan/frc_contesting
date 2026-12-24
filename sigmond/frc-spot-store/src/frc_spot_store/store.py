@@ -1,78 +1,118 @@
-"""MongoDB writer for the dashboard's ``wspr_db.spots`` collection."""
+"""SQLite writer for the dashboard's spots table (default /var/lib/frc/spots.db).
+
+frc-spot-store is the only writer.  The dashboard opens the same file
+read-only (``mode=ro``); WAL lets those readers run while a batch commits.
+"""
 
 from __future__ import annotations
 
-from pymongo import ASCENDING, MongoClient, UpdateOne
-from pymongo.errors import OperationFailure
+import os
+import sqlite3
+import time
+from datetime import datetime
 
-from .config import mongodb_uri
+# Every field translate.py produces, in table order.  `ts` is stored as
+# integer epoch seconds (UTC) for the time-window queries and retention;
+# date/time stay the dashboard's YYMMDD / HHMM strings.
+COLUMNS = (
+    ('callsign',    'TEXT'),
+    ('rx_callsign', 'TEXT'),
+    ('grid',        'TEXT'),
+    ('frequency',   'REAL'),
+    ('band',        'TEXT'),
+    ('mode',        'TEXT'),
+    ('date',        'TEXT'),
+    ('time',        'TEXT'),
+    ('ts',          'INTEGER NOT NULL'),
+    ('snr',         'INTEGER'),
+    ('drift',       'INTEGER'),
+    ('power',       'INTEGER'),
+    ('dt',          'REAL'),
+    ('sync',        'REAL'),
+    ('jobtype',     'TEXT'),
+    ('decodetype',  'INTEGER'),
+    ('score',       'INTEGER'),
+    ('message',     'TEXT'),
+    ('reporter_id', 'TEXT'),
+    ('radiod_id',   'TEXT'),
+    ('decoder',     'TEXT'),
+    ('source',      'TEXT'),
+    ('spot_key',    'TEXT NOT NULL'),
+)
+_NAMES = [c for c, _ in COLUMNS]
+
+SCHEMA = (
+    'CREATE TABLE IF NOT EXISTS spots (\n'
+    '    id INTEGER PRIMARY KEY,\n'
+    + ',\n'.join(f'    {c} {t}' for c, t in COLUMNS) + ')',
+    # Idempotent re-ingest: one row per natural spot key.
+    'CREATE UNIQUE INDEX IF NOT EXISTS spots_spot_key ON spots (spot_key)',
+    # The dashboard's time-window queries and retention filter on ts.
+    'CREATE INDEX IF NOT EXISTS spots_ts ON spots (ts)',
+)
+_INSERT = (f"INSERT OR IGNORE INTO spots ({', '.join(_NAMES)}) "
+           f"VALUES ({', '.join(':' + c for c in _NAMES)})")
+
+# Retention runs from write() at most this often, not per row or per batch.
+RETENTION_EVERY_SEC = 3600
+
+
+def _row(doc: dict) -> dict:
+    row = {c: doc.get(c) for c in _NAMES}
+    if isinstance(row['ts'], datetime):
+        row['ts'] = int(row['ts'].timestamp())
+    return row
 
 
 class SpotStore:
-    def __init__(self, settings: dict, collection: str, retention_days: int):
-        self.settings = settings
-        self.client = MongoClient(mongodb_uri(settings),
-                                  serverSelectionTimeoutMS=5000,
-                                  connectTimeoutMS=5000,
-                                  appname='frc-spot-store')
-        self.coll = self.client[settings['database']][collection]
+    def __init__(self, path: str, retention_days: int):
+        self.path = path
         self.retention_days = int(retention_days or 0)
-        self._indexes_ok = False
+        self._schema_ok = False
+        self._last_expire = 0.0
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        self.conn = sqlite3.connect(path, timeout=10)
+        self.conn.execute('PRAGMA journal_mode=WAL')
+        # Under WAL, NORMAL survives a crash of this process.  A power loss
+        # can drop the last commits; the cursor is saved after the commit, so
+        # those rows are re-read from the sink if it still holds them.
+        self.conn.execute('PRAGMA synchronous=NORMAL')
 
     def ping(self) -> None:
-        self.client.admin.command('ping')
+        self.conn.execute('SELECT 1').fetchone()
 
     def ensure_indexes(self) -> None:
-        if self._indexes_ok:
+        """Create the spots table and its indexes (idempotent)."""
+        if self._schema_ok:
             return
-        # The dashboard's time-window query filters/sorts on (date, time).
-        self.coll.create_index([('date', ASCENDING), ('time', ASCENDING)],
-                               name='date_time')
-        # Idempotent re-ingest: one document per natural spot key.  sparse
-        # keeps legacy storedb.py documents (no spot_key) from colliding on a
-        # null key.  (Not a partial index: the planner only uses a partial
-        # index when the query repeats its filter, so every upsert would
-        # collection-scan.)
-        info = self.coll.index_information().get('spot_key_unique')
-        if info and not info.get('sparse'):
-            self.coll.drop_index('spot_key_unique')
-        self.coll.create_index([('spot_key', ASCENDING)], name='spot_key_unique',
-                               unique=True, sparse=True)
-        self._ensure_ttl()
-        self._indexes_ok = True
+        with self.conn:
+            for stmt in SCHEMA:
+                self.conn.execute(stmt)
+        self._schema_ok = True
 
-    def _ensure_ttl(self) -> None:
-        name = 'ts_ttl'
-        existing = self.coll.index_information().get(name)
+    def expire(self, now: float | None = None) -> int:
+        """Delete spots older than retention_days (0 keeps forever).  Returns # deleted."""
         if self.retention_days <= 0:
-            if existing:
-                self.coll.drop_index(name)
-            return
-        seconds = self.retention_days * 86400
-        if existing is None:
-            self.coll.create_index([('ts', ASCENDING)], name=name,
-                                   expireAfterSeconds=seconds)
-        elif existing.get('expireAfterSeconds') != seconds:
-            try:
-                self.coll.database.command('collMod', self.coll.name,
-                                           index={'name': name,
-                                                  'expireAfterSeconds': seconds})
-            except OperationFailure:
-                self.coll.drop_index(name)
-                self.coll.create_index([('ts', ASCENDING)], name=name,
-                                       expireAfterSeconds=seconds)
+            return 0
+        cutoff = int((time.time() if now is None else now) - self.retention_days * 86400)
+        with self.conn:
+            return self.conn.execute('DELETE FROM spots WHERE ts < ?', (cutoff,)).rowcount
 
     def write(self, docs: list[dict]) -> int:
-        """Upsert docs by spot_key (first write wins).  Returns # inserted."""
+        """Insert docs by spot_key (first write wins).  Returns # inserted."""
+        now = time.time()
+        if now - self._last_expire >= RETENTION_EVERY_SEC:
+            self.expire(now)
+            self._last_expire = now
         if not docs:
             return 0
-        ops = [UpdateOne({'spot_key': d['spot_key']}, {'$setOnInsert': d}, upsert=True)
-               for d in docs]
-        result = self.coll.bulk_write(ops, ordered=False)
-        return result.upserted_count
+        before = self.conn.total_changes
+        with self.conn:
+            self.conn.executemany(_INSERT, [_row(d) for d in docs])
+        return self.conn.total_changes - before
 
     def count(self) -> int:
-        return self.coll.estimated_document_count()
+        return self.conn.execute('SELECT count(*) FROM spots').fetchone()[0]
 
     def close(self) -> None:
-        self.client.close()
+        self.conn.close()

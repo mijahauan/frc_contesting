@@ -1,6 +1,6 @@
 # frc-spot-store configuration — see config/help.toml for field docs.
-# Station identity comes from /etc/sigmond/coordination.env and MongoDB
-# credentials from /etc/frc-contesting/mongodb.env; neither belongs here.
+# Station identity comes from /etc/sigmond/coordination.env; it does not
+# belong here.
 
 [sink]
 path = "/var/lib/sigmond/sink.db"
@@ -13,8 +13,8 @@ wspr = true
 ft8 = true
 ft4 = true
 
-[mongodb]
-collection = "spots"
+[store]
+path = "/var/lib/frc/spots.db"
 retention_days = 30
 
 [station]

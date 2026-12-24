@@ -1,12 +1,14 @@
-"""Daemon ingest-loop tests with in-memory fakes for the sink and MongoDB."""
+"""Daemon ingest-loop tests with an in-memory fake sink and a temp SQLite spots store."""
 
 import copy
+import sqlite3
 
 import pytest
 
 from frc_spot_store.config import DEFAULTS, deep_merge
 from frc_spot_store.daemon import Daemon
 from frc_spot_store.sink import SinkRow
+from frc_spot_store.store import SpotStore
 
 from test_translate import FT8, WSPR
 
@@ -35,20 +37,25 @@ class FakeSink:
         pass
 
 
-class FakeStore:
-    def __init__(self, fail=False):
-        self.docs = {}
-        self.fail = fail
+class SqliteStore(SpotStore):
+    """The real store on a temp file, plus a spot_key → row view for asserts."""
 
+    def __init__(self, path):
+        super().__init__(str(path), retention_days=0)
+        self.ensure_indexes()
+
+    @property
+    def docs(self):
+        self.conn.row_factory = sqlite3.Row
+        try:
+            return {r['spot_key']: dict(r) for r in self.conn.execute('SELECT * FROM spots')}
+        finally:
+            self.conn.row_factory = None
+
+
+class FailingStore:
     def write(self, docs):
-        if self.fail:
-            raise RuntimeError('mongo down')
-        new = 0
-        for d in docs:
-            if d['spot_key'] not in self.docs:
-                self.docs[d['spot_key']] = d
-                new += 1
-        return new
+        raise RuntimeError('disk full')
 
 
 def make_daemon(tmp_path, rows, store, batch_size=2000):
@@ -58,7 +65,7 @@ def make_daemon(tmp_path, rows, store, batch_size=2000):
     d = Daemon(cfg)
     d.sink = FakeSink(rows)
     d.store = store
-    d.mongo_health = 'ok'
+    d.store_health = 'ok'
     d.last_id = 0
     return d
 
@@ -73,7 +80,7 @@ def test_keeps_strongest_duplicate_and_advances_cursor(tmp_path):
     rows = [SinkRow(1, 'wspr', wspr(-25)), SinkRow(2, 'wspr', wspr(-12)),
             SinkRow(3, 'wspr', wspr(-20)), SinkRow(4, 'psk', FT8),
             SinkRow(5, 'psk', {**FT8, 'grid': 'RR73'}), SinkRow(6, 'wspr', None)]
-    store = FakeStore()
+    store = SqliteStore(tmp_path / 'spots.db')
     d = make_daemon(tmp_path, rows, store)
     d._drain()
     assert len(store.docs) == 2
@@ -88,7 +95,7 @@ def test_keeps_strongest_duplicate_and_advances_cursor(tmp_path):
 
 def test_batches_and_reingest_is_idempotent(tmp_path):
     rows = [SinkRow(i, 'wspr', wspr(-20, call=f'K{i}AA')) for i in range(1, 8)]
-    store = FakeStore()
+    store = SqliteStore(tmp_path / 'spots.db')
     d = make_daemon(tmp_path, rows, store, batch_size=3)
     d._drain()
     assert len(store.docs) == 7 and d.last_id == 7
@@ -99,7 +106,7 @@ def test_batches_and_reingest_is_idempotent(tmp_path):
 
 def test_cursor_does_not_advance_when_store_fails(tmp_path):
     rows = [SinkRow(10, 'wspr', wspr(-20))]
-    d = make_daemon(tmp_path, rows, FakeStore(fail=True))
+    d = make_daemon(tmp_path, rows, FailingStore())
     d.cursor.save(0)
     with pytest.raises(RuntimeError):
         d._drain()
@@ -108,7 +115,7 @@ def test_cursor_does_not_advance_when_store_fails(tmp_path):
 
 def test_gap_detected_per_target(tmp_path):
     rows = [SinkRow(50, 'psk', FT8), SinkRow(20, 'wspr', wspr(-20))]
-    d = make_daemon(tmp_path, rows, FakeStore())
+    d = make_daemon(tmp_path, rows, SqliteStore(tmp_path / 'spots.db'))
     d.last_id = 30           # psk rows 31..49 were trimmed before we read them
     d._check_gap()
     assert d.counters['gap_psk'] == 1 and 'gap_wspr' not in d.counters
@@ -121,7 +128,7 @@ def test_malformed_row_is_skipped_not_wedged(tmp_path):
             SinkRow(2, 'wspr', {**wspr(-20), 'callsign': 12345, 'drift_hz_per_s': 'x'}),
             SinkRow(3, 'wspr', {**wspr(-20), 'snr_db': float('inf')}),
             SinkRow(4, 'psk', FT8)]
-    store = FakeStore()
+    store = SqliteStore(tmp_path / 'spots.db')
     d = make_daemon(tmp_path, rows, store)
     d._drain()
     assert d.last_id == 4
@@ -131,7 +138,7 @@ def test_malformed_row_is_skipped_not_wedged(tmp_path):
 
 def test_rebuilt_sink_resets_cursor(tmp_path):
     rows = [SinkRow(1, 'wspr', wspr(-20)), SinkRow(2, 'psk', FT8)]
-    store = FakeStore()
+    store = SqliteStore(tmp_path / 'spots.db')
     d = make_daemon(tmp_path, rows, store)
     d.last_id = 900000        # cursor from the old, larger sink
     d._drain()
