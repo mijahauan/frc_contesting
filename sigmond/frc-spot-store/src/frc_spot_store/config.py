@@ -9,11 +9,13 @@ which the systemd unit loads.  Spots go to the SQLite file in [store].path.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import tomllib
 from pathlib import Path
 
 CLIENT = 'frc-spot-store'
+log = logging.getLogger(CLIENT)
 CONFIG_PATH = Path(os.environ.get('FRC_SPOT_STORE_CONFIG', f'/etc/{CLIENT}/{CLIENT}-config.toml'))
 COORDINATION_ENV_PATH = Path('/etc/sigmond/coordination.env')
 
@@ -47,6 +49,31 @@ DEFAULTS: dict = {
 }
 
 
+# The pre-lean template's values.  install.sh and deploy.toml render the
+# config only when none exists, so an upgraded station keeps them.  A value
+# equal to the old default is read as the new default (one warning each); any
+# other value is the operator's choice and stays.
+OLD_DEFAULTS = (
+    ('store', 'retention_days', 30),
+    ('sink', 'poll_interval_sec', 5.0),
+)
+
+
+def _replace_old_defaults(user: dict, path) -> None:
+    for section, key, old in OLD_DEFAULTS:
+        table = user.get(section)
+        if not isinstance(table, dict) or key not in table:
+            continue
+        v = table[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != old:
+            continue
+        new = DEFAULTS[section][key]
+        log.warning('[%s] %s = %s in %s is the old template default; using the new '
+                    'default %s.  Set another value to keep your own.',
+                    section, key, v, path, new)
+        table[key] = new
+
+
 def deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -72,6 +99,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
     old = user.pop('mongodb', None)
     if isinstance(old, dict) and 'retention_days' in old:
         user.setdefault('store', {}).setdefault('retention_days', old['retention_days'])
+    _replace_old_defaults(user, path)
     return deep_merge(DEFAULTS, user)
 
 

@@ -126,7 +126,7 @@ when they stop or leave the page."""
 [listen.max_listeners]
 title          = "Simultaneous listeners"
 help           = """Each listener holds one radiod audio channel and one
-gunicorn thread (2 workers x 4 threads by default) for its audio stream."""
+gunicorn thread (1 worker x 8 threads by default) for its audio stream."""
 example        = "2"
 validator_hint = "1-4"
 

@@ -78,6 +78,10 @@ DEFAULTS: dict = {
 }
 
 
+# [server] workers and threads in the pre-lean template.
+OLD_WORKERS_THREADS = (2, 4)
+
+
 def deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -102,6 +106,16 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
                     '(server.socket) behind nginx', '/'.join(old), path)
         for k in old:
             del server[k]
+    if server.get('workers') == OLD_WORKERS_THREADS[0] \
+            and server.get('threads') == OLD_WORKERS_THREADS[1]:
+        # The pre-lean template's pair.  The config is rendered only when
+        # absent, so an upgraded station keeps it; any other pair is the
+        # operator's choice and stays.
+        new = (DEFAULTS['server']['workers'], DEFAULTS['server']['threads'])
+        log.warning('[server] workers = %d, threads = %d in %s is the old template default; '
+                    'using workers = %d, threads = %d.  Set another pair to keep your own.',
+                    *OLD_WORKERS_THREADS, path, *new)
+        server['workers'], server['threads'] = new
     return deep_merge(DEFAULTS, user)
 
 
