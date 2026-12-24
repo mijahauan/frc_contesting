@@ -151,6 +151,21 @@ class ListenManager:
             log.warning('ssrc %s: radiod sends encoding %s, not %s', ch.ssrc, enc, wanted)
         return enc
 
+    def _close_control_if_idle(self) -> None:
+        """Close RadiodControl once the last listener has left.
+
+        The listener count and the close sit under self.lock, as does open()'s
+        registration, so a listener joining at the same moment either keeps
+        the control open or finds it None and makes a new one."""
+        with self.lock:
+            if self.listeners or self.control is None:
+                return
+            ctl, self.control = self.control, None
+            try:
+                ctl.close()
+            except Exception as e:
+                log.debug('control close: %s', e)
+
     def _release_channel(self, lst: Listener) -> None:
         if lst.stream is not None:
             try:
@@ -194,6 +209,7 @@ class ListenManager:
             with self.lock:
                 self.listeners.pop(lst.sid, None)
             self._destroy(lst)
+            self._close_control_if_idle()
             log.error('open listener failed: %s', e)
             return 503, {'error': f'could not create radiod channel: {type(e).__name__}: {e}'}
         self.opened += 1
@@ -223,6 +239,7 @@ class ListenManager:
                 with self.lock:
                     self.listeners.pop(lst.sid, None)
                 self._destroy(lst)
+                self._close_control_if_idle()
             return 503, {'error': f'retune failed: {type(e).__name__}: {e}'}
         lst.freq_hz, lst.mode, lst.last_seen = f, m, time.time()
         return 200, lst.public()
@@ -233,6 +250,7 @@ class ListenManager:
         if lst is None:
             return 404, {'error': 'unknown or expired listener'}
         self._destroy(lst)
+        self._close_control_if_idle()
         return 200, {'closed': sid}
 
     def keepalive(self, sid) -> tuple[int, dict]:
@@ -280,6 +298,8 @@ class ListenManager:
         for lst in expired:
             log.info('listener %s idle %.0f s; closing', lst.sid, now - lst.last_seen)
             self._destroy(lst)
+        if expired:
+            self._close_control_if_idle()
         if self.listeners and now - self._last_refresh > 10 and self.control is not None:
             self._last_refresh = now
             setter = getattr(self.control, 'set_channel_lifetime', None)
