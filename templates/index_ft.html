@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <title>WSPR RX Station Map</title>
-  <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
-  <script src="js/turf.min.js"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}" />
+  <script src="{{ url_for('static', filename='js/turf.min.js') }}"></script>
 </head>
 <body class="map-page" data-grid="{{ grid }}">
 
@@ -130,15 +130,15 @@
     <div id="map"></div>
   </div>
 
-  <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="js/config.js"></script>
-  <script src="js/utils.js"></script>
-  <script src="js/viewstate.js"></script>
-  <script src="js/solar.js"></script>
-  <script src="js/aeqd.js"></script>
-  <script src="js/spot_symbols.js"></script>
-  <script src="js/spotfeed.js"></script>
-  <script src="js/map_ft.js"></script>
+  <script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/config.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/utils.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/viewstate.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/solar.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/aeqd.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/spot_symbols.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/spotfeed.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/map_ft.js') }}"></script>
 
 </body>
 </html>

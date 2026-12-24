@@ -4,17 +4,27 @@
 #   sudo scripts/install.sh               build venv, link binaries/units, render config
 #   sudo scripts/install.sh --build-only  just (re)build the venv (sigmond [build] step)
 #   sudo scripts/install.sh --enable      ...and enable + start frc-dashboard@default
+#   sudo scripts/install.sh --nginx-standalone
+#                                         ...and add a server block on port 8088 for
+#                                            stations whose station-web has no nginx yet
+#
+# The dashboard listens on a unix socket; nginx serves it at /frc/.  When
+# /etc/nginx exists this renders the nginx snippets (FRC_ROOT overrides the
+# checkout path put into them).  It never reloads nginx: run `nginx -t` and
+# reload it yourself.
 set -euo pipefail
 
 CLIENT=frc-dashboard
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SHARED="$(cd "$REPO/.." && pwd -P)/scripts"
 PY="${PYTHON:-python3}"
-BUILD_ONLY=0; ENABLE=0
+BUILD_ONLY=0; ENABLE=0; STANDALONE=0
+FRC_ROOT="${FRC_ROOT:-$(cd "$REPO/../.." && pwd -P)}"
 for a in "$@"; do
   case "$a" in
     --build-only) BUILD_ONLY=1 ;;
     --enable)     ENABLE=1 ;;
+    --nginx-standalone) STANDALONE=1 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -31,6 +41,8 @@ if [ -d /opt/git/sigmond/ka9q-python ]; then
 else
   "$REPO/venv/bin/pip" install -q ka9q-python
 fi
+# .gz files beside the large static files, for nginx gzip_static.
+"$REPO/scripts/build-static-gz.sh" "$FRC_ROOT/static"
 [ "$BUILD_ONLY" = 1 ] && exit 0
 
 [ "$(id -u)" = 0 ] || { echo "install needs root (sudo)" >&2; exit 1; }
@@ -64,6 +76,22 @@ if [ ! -f "$CONF" ]; then
 fi
 
 "$SHARED/cpu-affinity.sh" "$CLIENT@.service"
+
+# nginx: render the snippets; @FRC_ROOT@ becomes the checkout path.
+if [ -d /etc/nginx ]; then
+  install -d -m 0755 /etc/nginx/snippets /etc/nginx/conf.d
+  install -m 0644 "$REPO/nginx/frc-http.conf" /etc/nginx/conf.d/frc-http.conf
+  sed "s#@FRC_ROOT@#$FRC_ROOT#g" "$REPO/nginx/frc-location.conf" \
+    > /etc/nginx/snippets/frc-location.conf
+  chmod 0644 /etc/nginx/snippets/frc-location.conf
+  if [ "$STANDALONE" = 1 ]; then
+    install -m 0644 "$REPO/nginx/frc-standalone.conf" /etc/nginx/conf.d/frc-standalone.conf
+  fi
+  echo "[$CLIENT] nginx snippets rendered.  Add 'include snippets/frc-location.conf;' to the"
+  echo "[$CLIENT] server block that serves station-web, then: sudo nginx -t && sudo systemctl reload nginx"
+elif [ "$STANDALONE" = 1 ]; then
+  echo "[$CLIENT] --nginx-standalone: /etc/nginx not found; install nginx first" >&2
+fi
 
 systemctl daemon-reload
 if [ "$ENABLE" = 1 ]; then

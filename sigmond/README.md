@@ -14,7 +14,7 @@ RX-888 → radiod (ka9q-radio) ─┬─ wspr-recorder (WSPR)  ─┐
                                               ▼
                                    SQLite /var/lib/frc/spots.db   (frc-spot-store the only writer)
                                               │  read-only
-                                       frc-dashboard  →  http://<station>:5000/
+                                       frc-dashboard  →  http://<station>/frc/
                                    (this repo's Flask app under gunicorn, unchanged)
 ```
 
@@ -93,7 +93,7 @@ frc-spot-store validate --json && frc-spot-store status --json
 frc-dashboard  validate --json && frc-dashboard  status --json
 ```
 
-Then open `http://<station>:5000/`. Spots show up on the Map and Table tabs
+Then open `http://<station>/frc/`. Spots show up on the Map and Table tabs
 within one decode cycle.
 
 The dashboard venv installs ka9q-python from `/opt/git/sigmond/ka9q-python`

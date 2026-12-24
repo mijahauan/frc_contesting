@@ -10,11 +10,13 @@ spots come from the SQLite file frc-spot-store writes (FRC_SPOTS_DB, default
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import tomllib
 from pathlib import Path
 
 CLIENT = 'frc-dashboard'
+log = logging.getLogger(CLIENT)
 CONFIG_PATH = Path(os.environ.get('FRC_DASHBOARD_CONFIG', f'/etc/{CLIENT}/{CLIENT}-config.toml'))
 SPOTS_DB_DEFAULT = '/var/lib/frc/spots.db'
 COORDINATION_ENV_PATH = Path('/etc/sigmond/coordination.env')
@@ -24,10 +26,12 @@ DEFAULT_APP_ROOT = Path(__file__).resolve().parents[4]
 
 DEFAULTS: dict = {
     'server': {
-        'bind': '0.0.0.0',
-        'port': 5000,
-        'workers': 2,
-        'threads': 4,
+        # One gunicorn worker on a unix socket; the station's nginx serves
+        # it at /frc/.  Eight threads cover the page's polls plus the
+        # listen-audio streams (max_listeners below).
+        'socket': '/run/frc-dashboard/gunicorn.sock',
+        'workers': 1,
+        'threads': 8,
         'timeout_sec': 120,
     },
     'station': {
@@ -90,6 +94,14 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
             user = tomllib.load(f)
     except FileNotFoundError:
         user = {}
+    server = user.get('server') or {}
+    old = [k for k in ('bind', 'port') if k in server]
+    if old:
+        # TCP listening moved to nginx; the keys do nothing now.
+        log.warning('[server] %s in %s ignored: gunicorn listens on a unix socket '
+                    '(server.socket) behind nginx', '/'.join(old), path)
+        for k in old:
+            del server[k]
     return deep_merge(DEFAULTS, user)
 
 

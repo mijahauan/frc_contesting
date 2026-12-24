@@ -23,7 +23,7 @@
 
   async function loadCqZones() {
     try {
-      const res = await fetch("js/cqzones.geojson");
+      const res = await fetch("static/js/cqzones.geojson");
       const data = await res.json();
       cqZoneFeat = withBBoxes(data.features);
       console.log("Loaded", cqZoneFeat.length, "CQ zones");
@@ -266,9 +266,9 @@ spotCountControl.addTo(map);
 async function loadBasemap() {
   try {
     const [landRes, countriesRes, statesRes] = await Promise.all([
-      fetch("vendor/basemap/ne_50m_land.json"),
-      fetch("vendor/basemap/ne_50m_admin_0_countries.json"),
-      fetch("vendor/basemap/states-50m.json"),
+      fetch("static/vendor/basemap/ne_50m_land.json"),
+      fetch("static/vendor/basemap/ne_50m_admin_0_countries.json"),
+      fetch("static/vendor/basemap/states-50m.json"),
     ]);
     let [land, countries, states] = await Promise.all([
       landRes.json(), countriesRes.json(), statesRes.json()
@@ -362,7 +362,7 @@ async function drawAurora() {
     return;
   }
   try {
-    const a = await (await fetch('/api/aurora')).json();
+    const a = await (await fetch('api/aurora')).json();
     const g = L.layerGroup();
     for (const [lon0, lat, pct] of a.cells || []) {
       if (pct < 10) continue;

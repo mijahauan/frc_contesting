@@ -21,7 +21,7 @@ def test_probe_reports_latest_spot_from_ts(tmp_path):
               {'ts': t - 3600, 'callsign': 'K1ABD', 'mode': 'ft8', 'band': '20m'}])
     st.close()
     d = Daemon.__new__(Daemon)
-    d.cfg = {'server': {'port': 1}}                    # nothing listens: HTTP fails, the DB part still runs
+    d.cfg = {'server': {'socket': '/nonexistent/g.sock'}}                  # nothing listens: HTTP fails, the DB part still runs
     d.env = {'FRC_SPOTS_DB': db}
     d.lock = threading.Lock()
     d._probe()

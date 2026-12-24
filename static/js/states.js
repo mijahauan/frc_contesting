@@ -50,7 +50,7 @@ const staleRefetch = refetchWhenLive(() => fetchSpots());
 let ready = false;                 // settings restored; ignore storage events before
 
 async function loadSections() {
-  const res = await fetch("vendor/sections/arrl_rac_sections.json");
+  const res = await fetch("static/vendor/sections/arrl_rac_sections.json");
   const data = await res.json();
   sectionFeat = withBBoxes(data.features);
   for (const f of sectionFeat) SECTION_NAMES[f.properties.sec] = f.properties.name;

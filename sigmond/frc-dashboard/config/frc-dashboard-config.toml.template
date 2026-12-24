@@ -4,10 +4,10 @@
 # FRC_SPOTS_DB in /etc/frc-dashboard/env/default.env.
 
 [server]
-bind = "0.0.0.0"
-port = 5000
-workers = 2
-threads = 4
+# gunicorn listens here; the station's nginx serves it at /frc/.
+socket = "/run/frc-dashboard/gunicorn.sock"
+workers = 1
+threads = 8
 timeout_sec = 120
 
 [station]

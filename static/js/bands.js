@@ -59,7 +59,7 @@ function polar(brg, km) {
 }
 
 async function loadLand() {
-  const res = await fetch("vendor/basemap/ne_50m_land.json");
+  const res = await fetch("static/vendor/basemap/ne_50m_land.json");
   bv.landGeo = await res.json();
 }
 
@@ -444,7 +444,7 @@ async function pollWaterfall() {
   clearTimeout(bv.wf.timer);
   if (!bv.active || document.hidden) return;
   try {
-    const res = await fetch(`/api/waterfall?since=${bv.wf.seq}&span=${BV.WF_SPAN}`, { cache: "no-store" });
+    const res = await fetch(`api/waterfall?since=${bv.wf.seq}&span=${BV.WF_SPAN}`, { cache: "no-store" });
     const p = await res.json();
     if (p.poll_sec) bv.wf.pollSec = p.poll_sec;
     if (p.starting) { bv.wf.timer = setTimeout(pollWaterfall, 1500); return; }
@@ -573,7 +573,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const band = btn.closest("[data-band]").dataset.band;
     if (btn.dataset.open === "map") { try { localStorage.setItem("bandSel", band); } catch (e) { /* ignore */ } }
     if (window.parent !== window) window.parent.postMessage({ type: "frc-open", view: btn.dataset.open }, window.location.origin);
-    else window.location.href = btn.dataset.open === "map" ? `/map?band=${band}` : "/waterfall";
+    else window.location.href = btn.dataset.open === "map" ? `map?band=${band}` : "waterfall";
   });
 
   await fetchSpots();

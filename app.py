@@ -32,9 +32,16 @@ def create_app():
 
     # Create Flask app
     app = Flask(__name__,
-                static_url_path='',
                 static_folder='static',
                 template_folder='templates')
+
+    # Behind the station's nginx the app lives at /frc/.  nginx sends
+    # X-Forwarded-Prefix: /frc; ProxyFix turns it into SCRIPT_NAME so that
+    # url_for() makes /frc/... links.  With no proxy the header is absent and
+    # the app answers at /.  The one gunicorn socket is reachable only on this
+    # host, so these headers are trusted.
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_prefix=1)
 
     # --- Database Configuration ---
     # SQLite spots database written by frc-spot-store (or storedb/storedb.py).

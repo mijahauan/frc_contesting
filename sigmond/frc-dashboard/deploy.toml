@@ -11,7 +11,7 @@
 name             = "frc-dashboard"
 version          = "0.1.0"
 contract_version = "0.8"
-description      = "FRC contesting/DXing dashboard: band openings map + region table from ka9q spots (port 5000)"
+description      = "FRC contesting/DXing dashboard: band openings map + region table from ka9q spots (served by nginx at /frc/)"
 license          = "GPL-3.0-or-later"
 
 [contract.config]

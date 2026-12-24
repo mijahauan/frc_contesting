@@ -104,7 +104,8 @@ def _inventory(args) -> int:
                 },
             },
             'data_sinks': [],
-            'http_port': int(cfg['server']['port']),
+            'http_port': None,          # no TCP port: gunicorn is on a unix socket behind nginx
+            'http_socket': cfg['server']['socket'],
             'http_health': live.get('state', 'stopped'),
             'control_socket': CONTROL_SOCKET,
             'deploy_toml_path': str(REPO_DIR / 'deploy.toml'),
@@ -150,9 +151,9 @@ def cmd_validate(args) -> int:
         if not (root / rel).exists():
             issue('fail', f'dashboard file missing: {root / rel}')
 
-    port = cfg['server']['port']
-    if not isinstance(port, int) or not 1 <= port <= 65535:
-        issue('fail', f'server.port {port!r} invalid')
+    sock = cfg['server']['socket']
+    if not isinstance(sock, str) or not sock.startswith('/'):
+        issue('fail', f'server.socket {sock!r} must be an absolute path')
 
     call, grid = station(cfg)
     if call == 'Unknown':

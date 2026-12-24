@@ -22,7 +22,9 @@ ExecStart=/usr/local/bin/frc-dashboard daemon --instance %i
 # -shm sidecar; StateDirectory makes it so (and creates it, owned by frc,
 # if frc-spot-store has not yet).
 RuntimeDirectory=frc-dashboard
-RuntimeDirectoryMode=0750
+# 0755 so nginx (www-data) can reach gunicorn.sock; the control socket in
+# here is 0660 on its own.
+RuntimeDirectoryMode=0755
 StateDirectory=frc
 StateDirectoryMode=0750
 ProtectSystem=strict

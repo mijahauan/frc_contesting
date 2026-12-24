@@ -18,7 +18,8 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
+import socket
+import http.client
 from pathlib import Path
 
 from . import __version__
@@ -29,6 +30,19 @@ log = logging.getLogger('frc-dashboard')
 
 CONTROL_SOCKET = '/run/frc-dashboard/control.sock'
 PROBE_INTERVAL = 30.0
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTP over gunicorn's unix socket."""
+
+    def __init__(self, path: str, timeout: float):
+        super().__init__('localhost', timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
 
 
 class Daemon:
@@ -56,10 +70,6 @@ class Daemon:
                                          section='fullspan', edges=fullspan_edges(cfg))
         self.listen = ListenManager(cfg, station_env('SIGMOND_RADIOD_STATUS'))
 
-    @property
-    def port(self) -> int:
-        return int(self.cfg['server']['port'])
-
     # ---------------------------------------------------------------- state
     def snapshot(self) -> dict:
         now = time.time()
@@ -77,7 +87,7 @@ class Daemon:
                 'uptime_s': round(now - self.started, 1),
                 'pid': os.getpid(),
                 'http': {
-                    'url': f"http://{self.cfg['server']['bind']}:{self.port}/",
+                    'url': f"unix:{self.cfg['server']['socket']}",
                     'gunicorn_pid': self.child.pid if alive else None,
                     'ok': self.http_ok,
                     'restarts': self.restarts,
@@ -122,11 +132,18 @@ class Daemon:
         gunicorn = str(Path(sys.executable).with_name('gunicorn'))
         argv = [gunicorn,
                 '--chdir', str(self.root),
-                '--bind', f"{s['bind']}:{self.port}",
+                '--bind', f"unix:{s['socket']}",
+                # nginx (www-data) connects as another user.  The socket
+                # lives in a 0755 runtime directory and carries no secret:
+                # whoever reaches it could ask the same of nginx.
+                '--umask', '0',
                 '--workers', str(s['workers']),
                 '--threads', str(s['threads']),
                 '--worker-class', 'gthread',
                 '--timeout', str(s['timeout_sec']),
+                # Recycle the lone worker now and then to cap slow leaks.
+                '--max-requests', '500',
+                '--max-requests-jitter', '50',
                 '--access-logfile', '-',
                 '--error-logfile', '-']
         # gunicorn >= 24 opens its own control socket under $HOME by default;
@@ -150,8 +167,12 @@ class Daemon:
         http_ok = db_ok = False
         err = None
         try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/config', timeout=10) as r:
-                http_ok = r.status == 200
+            conn = _UnixHTTPConnection(self.cfg['server']['socket'], timeout=10)
+            try:
+                conn.request('GET', '/config')
+                http_ok = conn.getresponse().status == 200
+            finally:
+                conn.close()
         except Exception as e:
             err = f'http: {e}'
         count = latest = None
