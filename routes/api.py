@@ -13,10 +13,12 @@ import maidenhead
 
 from services.psws import spot_indicators, timestd_doppler
 from services.spacewx import spacewx
-from services.spots import fetch_spots_for_map, fetch_spots_for_table, query_spots
+from services.spots import fetch_spots_for_map, fetch_spots_for_table, parse_window, query_spots
 from utils.bands import frequency_to_band
 
 api_bp = Blueprint('api', __name__)
+
+WINDOW_ERROR = 'lastInterval must be an integer from 1 to 1440'
 
 
 @api_bp.route('/config')
@@ -55,6 +57,10 @@ def spots():
         Returns spots from the last 30 minutes
     """
     last_interval = request.args.get('lastInterval', '15')
+    try:
+        parse_window(last_interval)
+    except ValueError:
+        return jsonify(error=WINDOW_ERROR), 400
     data = fetch_spots_for_map(last_interval=last_interval)
     return jsonify(data)
 
@@ -78,6 +84,10 @@ def tbspots():
         Returns spots from the last 15 minutes formatted for table view
     """
     last_interval = request.args.get('lastInterval', '15')
+    try:
+        parse_window(last_interval)
+    except ValueError:
+        return jsonify(error=WINDOW_ERROR), 400
     data = fetch_spots_for_table(last_interval=last_interval)
     return jsonify(data)
 

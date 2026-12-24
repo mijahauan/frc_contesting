@@ -10,6 +10,7 @@ query, so gunicorn workers and threads never share a connection.
 """
 
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,23 @@ from services.geo import get_cq_zone
 from utils.bands import frequency_to_band
 
 
+MAX_WINDOW_MINUTES = 1440
+
+
+def parse_window(last_interval):
+    """
+    Validate a lastInterval value and return it as minutes.
+
+    Raises ValueError unless it is a plain integer from 1 to 1440.
+    """
+    if not isinstance(last_interval, str) or not re.fullmatch(r'[0-9]{1,6}', last_interval):
+        raise ValueError('lastInterval must be an integer from 1 to 1440')
+    minutes = int(last_interval)
+    if not 1 <= minutes <= MAX_WINDOW_MINUTES:
+        raise ValueError('lastInterval must be an integer from 1 to 1440')
+    return minutes
+
+
 def _build_time_query(last_interval):
     """
     Build an SQL time-range filter.
@@ -31,19 +49,18 @@ def _build_time_query(last_interval):
     give (a spot at 12:34:50 counts as 1234).
 
     Args:
-        last_interval: Number of minutes to look back (as int or string).
+        last_interval: Number of minutes to look back (int or string, 1..1440).
 
     Returns:
-        tuple: (SQL WHERE clause, parameters), or ("", ()) on error, which
-        matches every row.
+        tuple: (SQL WHERE clause, parameters).
+
+    Raises:
+        ValueError: the window is not an integer from 1 to 1440.
     """
-    try:
-        minutes = int(last_interval)
-        threshold = datetime.now(timezone.utc) - timedelta(minutes=minutes)
-        threshold = threshold.replace(second=0, microsecond=0)
-        return " WHERE ts >= ?", (int(threshold.timestamp()),)
-    except (ValueError, TypeError, OverflowError):
-        return "", ()
+    minutes = parse_window(str(last_interval))
+    threshold = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    threshold = threshold.replace(second=0, microsecond=0)
+    return " WHERE ts >= ?", (int(threshold.timestamp()),)
 
 
 def query_spots(last_interval, columns="*"):

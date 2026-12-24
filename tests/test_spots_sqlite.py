@@ -103,8 +103,7 @@ def test_window_edges_and_default(client):
     assert len(client.get('/spots?lastInterval=1').get_json()) == 1           # 00:04 onward
     assert len(client.get('/spots?lastInterval=16').get_json()) == 5          # 23:49 onward: K1EDG too
     assert len(client.get('/spots').get_json()) == 4                          # default 15 min
-    every = client.get('/tbspots?lastInterval=bogus').get_json()             # bad value: no filter
-    assert [s['grid'] for s in every][:2] == ['FN42', 'FN31']
+    assert client.get('/tbspots?lastInterval=bogus').status_code == 400       # bad value: rejected
 
 
 def test_missing_database_returns_empty(tmp_path, monkeypatch):
