@@ -29,7 +29,7 @@ COLUMNS = (
     ('power',       'INTEGER'),
     ('dt',          'REAL'),
     ('sync',        'REAL'),
-    ('jobtype',     'TEXT'),
+    ('jobtype',     'INTEGER'),
     ('decodetype',  'INTEGER'),
     ('score',       'INTEGER'),
     ('message',     'TEXT'),

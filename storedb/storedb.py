@@ -1,23 +1,21 @@
 import os
-from pymongo import MongoClient
+import sys
+from datetime import datetime, timezone
+
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
-mongodb_host      = os.getenv('MONGODB_HOST', 'localhost')
-mongodb_port      = os.getenv('MONGODB_PORT', '27017')
-mongodb_username  = os.getenv('MONGODB_USERNAME')
-mongodb_password  = os.getenv('MONGODB_PASSWORD')
-mongodb_database  = os.getenv('MONGODB_DATABASE', 'wspr_db')
+# Same SQLite schema as the sigmond path: reuse frc-spot-store's writer.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'sigmond', 'frc-spot-store', 'src'))
+from frc_spot_store.store import SpotStore  # noqa: E402
+
+spots_db          = os.getenv('FRC_SPOTS_DB', '/var/lib/frc/spots.db')
 receiver_callsign = os.getenv('RECEIVER_CALLSIGN', 'Unknown')
 
-if mongodb_username and mongodb_password:
-    uri = f"mongodb://{mongodb_username}:{mongodb_password}@{mongodb_host}:{mongodb_port}"
-else:
-    uri = f"mongodb://{mongodb_host}:{mongodb_port}"
-
-client = MongoClient(uri)
-collection = client[mongodb_database]['spots']
+# No retention: the MongoDB collection this replaces had no TTL either.
+store = SpotStore(spots_db, retention_days=0)
+store.ensure_indexes()
 
 
 def frequency_to_band(freq_mhz):
@@ -49,6 +47,7 @@ SPOTS_FILE = '/dev/shm/wsprdaemon/uploads/wsprnet/spots.txt'
 # was discarded under a meaningless "db" key, and power/drift/jobtype were
 # never captured at all. Fixed here; only affects spots ingested after this
 # change — already-stored documents keep their old (mislabeled) fields.
+docs = []
 with open(SPOTS_FILE, 'r') as f:
     for line in f:
         parts = line.strip().split()
@@ -75,6 +74,13 @@ with open(SPOTS_FILE, 'r') as f:
             "band":        frequency_to_band(freq_mhz),
         }
 
-        # Upsert on natural key to avoid duplicates if called multiple times
-        key = {k: document[k] for k in ("date", "time", "callsign", "frequency")}
-        collection.update_one(key, {"$set": document}, upsert=True)
+        # Insert-or-ignore on a natural key, so re-reading spots.txt stores
+        # each spot once
+        ts = datetime.strptime(parts[0] + parts[1], '%y%m%d%H%M').replace(tzinfo=timezone.utc)
+        document["ts"] = ts
+        document["spot_key"] = (f"wspr|{ts.strftime('%Y%m%dT%H%M%S')}|{callsign}|"
+                                f"{document['frequency']}")
+        docs.append(document)
+
+store.write(docs)
+store.close()
