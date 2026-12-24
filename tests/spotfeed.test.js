@@ -40,4 +40,12 @@ assert.strictEqual(reordered[0].rx_lon, 2);
 // No spots: an empty list.
 assert.deepStrictEqual(decodeSpots({ v: 1, rx: { sign: "X", lat: 0, lon: 0 }, fields: [], rows: [],
                                      last_id: 0, window_start: 0 }), []);
+// The table answer: the CQ zone comes back as cq_zone; the map answer has no such key.
+const table = decodeSpots({ v: 1, fields: ["id", "time", "band", "mode", "cq_zone"],
+                            rows: [[7, "261224 2350", "40m", "ft8", 5]], last_id: 7, window_start: 0 });
+assert.strictEqual(table[0].cq_zone, 5);
+assert.strictEqual(table[0].time, "261224 2350");
+assert.strictEqual(table[0].band, "40m");
+assert.strictEqual(table[0].rx_sign, null);
+assert.ok(!("cq_zone" in reordered[0]));
 console.log("spotfeed: decodeSpots OK");

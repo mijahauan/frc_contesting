@@ -22,6 +22,8 @@ def decode(answer):
     out = []
     for row in answer['rows']:
         o = {k: (row[idx[k]] if k in idx else None) for k in OLD_KEYS}
+        if 'cq_zone' in idx:                    # the table answer
+            o['cq_zone'] = row[idx['cq_zone']]
         o['rx_sign'], o['rx_lat'], o['rx_lon'] = rx.get('sign'), rx.get('lat'), rx.get('lon')
         out.append(o)
     return out

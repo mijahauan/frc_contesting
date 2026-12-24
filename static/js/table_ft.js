@@ -92,7 +92,7 @@ function setLastUpdated() {
     try {
       const res = await fetch(`/tbspots?lastInterval=${mins}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      cachedSpots = await res.json();
+      cachedSpots = decodeSpots(await res.json());
       renderTable();
       setStatus('connected', 'Connected');
       setLastUpdated();

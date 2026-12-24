@@ -50,7 +50,6 @@ def client(tmp_path, monkeypatch):
 
 MAP_KEYS = {'drift', 'frequency', 'band', 'mode', 'rx_lat', 'rx_lon', 'rx_sign', 'snr',
             'power', 'dt', 'sync', 'time', 'tx_lat', 'tx_lon', 'tx_sign'}
-TABLE_KEYS = {'id', 'band', 'grid', 'time', 'cq_zone', 'mode'}
 
 
 def test_map_window_crosses_midnight_in_order(client):
@@ -73,12 +72,11 @@ def test_map_window_crosses_midnight_in_order(client):
 
 
 def test_table_window_and_shape(client):
-    out = client.get('/tbspots?lastInterval=15').get_json()
-    assert [s['grid'] for s in out] == ['FN31pr', 'IO91wm', 'EM12', 'DM79']
+    answer = client.get('/tbspots?lastInterval=15').get_json()
+    assert answer['v'] == 1 and answer['fields'] == ['id', 'time', 'band', 'mode', 'cq_zone']
+    out = decode(answer)
     assert [s['time'] for s in out] == ['261224 2350', '261224 2359', '261225 0000', '261225 0004']
-    assert all(set(s) == TABLE_KEYS for s in out)
-    assert all(s['id'].startswith('$') and s['id'][1:].isdigit() for s in out)
-    assert len({s['id'] for s in out}) == 4
+    assert len({r[0] for r in answer['rows']}) == 4
     assert [s['mode'] for s in out] == ['ft8', 'ft4', 'wspr', 'ft8']
     assert [s['band'] for s in out] == ['40m', '20m', '10m', '80m']
     assert all(isinstance(s['cq_zone'], int) for s in out)
@@ -96,7 +94,7 @@ def test_missing_database_returns_empty(tmp_path, monkeypatch):
     from app import create_app
     c = create_app().test_client()
     assert c.get('/spots?lastInterval=15').get_json()['rows'] == []
-    assert c.get('/tbspots?lastInterval=15').get_json() == []
+    assert c.get('/tbspots?lastInterval=15').get_json()['rows'] == []
 
 
 def test_psws_spot_indicators_read_sqlite(client):
@@ -119,12 +117,12 @@ def test_database_replaced_under_the_dashboard(tmp_path, monkeypatch):
     monkeypatch.setattr(services.spots, 'datetime', FixedDatetime)
     from app import create_app
     c = create_app().test_client()
-    assert len(c.get('/tbspots?lastInterval=15').get_json()) == 4
+    assert len(c.get('/tbspots?lastInterval=15').get_json()['rows']) == 4
     for ext in ('', '-wal', '-shm'):
         if os.path.exists(f'{db}{ext}'):
             os.replace(f'{db}{ext}', f'{db}.v1-20261224{ext}')
-    assert c.get('/tbspots?lastInterval=15').get_json() == []        # gone: empty, not an error
+    assert c.get('/tbspots?lastInterval=15').get_json()['rows'] == []        # gone: empty, not an error
     assert c.get('/spots?lastInterval=15').get_json()['rows'] == []
     write_spots(db, SPOTS[-1:])
-    assert [s['grid'] for s in c.get('/tbspots?lastInterval=15').get_json()] == ['DM79']
+    assert [s['band'] for s in decode(c.get('/tbspots?lastInterval=15').get_json())] == ['80m']
     assert len(c.get('/spots?lastInterval=15').get_json()['rows']) == 1

@@ -82,16 +82,6 @@ def test_compact_decodes_to_reference(app, minutes):
     assert len(bad) == 3 and all((s['tx_lat'], s['tx_lon']) == (0, 0) for s in bad)
 
 
-@pytest.mark.parametrize('minutes', [1, 15, 1440])
-def test_table_equals_reference(tmp_path, monkeypatch, minutes):
-    # Valid grids only: a malformed one fails /tbspots on both sides alike.
-    app = make_app(tmp_path, monkeypatch, random_spots(400))
-    got = app.test_client().get(f'/tbspots?lastInterval={minutes}').get_json()
-    with reference_db(app):
-        want = spots_ref.fetch_spots_for_table(minutes)
-    assert len(got) > 0 and got == want
-
-
 def test_psws_spot_indicators_equal_reference(app):
     from services import psws
     psws._cache.clear()

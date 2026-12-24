@@ -20,7 +20,7 @@ from urllib.parse import quote
 import maidenhead
 from flask import current_app
 
-from services.geo import get_cq_zone
+from services.geo import BAD_GRID, zone_lookup
 from utils.bands import frequency_to_band
 
 
@@ -31,6 +31,8 @@ WINDOW_ERROR = 'lastInterval must be an integer from 1 to 1440'
 # (map_ft.js, states.js, bands.js), plus id and ts for incremental fetches.
 MAP_FIELDS = ('id', 'ts', 'time', 'band', 'mode', 'frequency', 'snr', 'drift', 'power',
               'tx_sign', 'tx_lat', 'tx_lon')
+TABLE_FIELDS = ('id', 'time', 'band', 'mode', 'cq_zone')
+_TABLE_COLUMNS = ('id', 'ts', 'frequency', 'mode', 'grid')
 _MAP_COLUMNS = ('id', 'ts', 'frequency', 'mode', 'snr', 'drift', 'power', 'callsign', 'grid')
 # Rows per chunk written to the socket: one write per row would cost a
 # system call per spot.
@@ -144,49 +146,41 @@ def _iter_rows(path, sql, params, as_dicts):
 
 def fetch_spots_for_table(last_interval=15):
     """
-    Fetch WSPR/FT8/FT4 spots for table display with regional aggregation.
+    The /tbspots answer for the table page, as an iterator of JSON text chunks
+    to stream, in the envelope of fetch_spots_for_map:
 
-    Retrieves recent spots from the spots database and returns simplified data optimized
-    for the table view, which groups spots by geographic region and band.
-    Includes CQ zone information for regional classification.
+        {"v": 1, "fields": TABLE_FIELDS, "rows": [[...], ...],
+         "last_id": <int>, "window_start": <epoch s>}
 
-    Args:
-        last_interval (int): Number of minutes to look back from current time (default: 15)
+    One row per spot, oldest first, values in TABLE_FIELDS order: id, the
+    "YYMMDD HHMM" time, band, mode, and the CQ zone of the transmitter's grid
+    (None when no zone holds it).  The zone comes from a memo per grid, so a
+    window costs one point-in-polygon search per distinct grid, once per
+    process.  A spot with a malformed grid is left out.  decodeSpots() in
+    static/js/spotfeed.js turns the answer into objects.
 
-    Returns:
-        list[dict]: List of spot dictionaries containing:
-            - id: Row ID, prefixed with "$"
-            - band: Amateur radio band (e.g., "20m")
-            - grid: Maidenhead grid square (6-character)
-            - time: Timestamp in "YYMMDD HHMM" format
-            - cq_zone: CQ zone number (1-40)
-            - mode: Digital mode ("wspr", "ft8", or "ft4")
+    The database opens before this returns, so a database failure raises here,
+    ahead of the first byte, and the route answers 500.
+
+    Raises:
+        ValueError: the window is not an integer from 1 to 1440.
     """
+    start = _window_start(last_interval)
     cq_zones = current_app.config['CQ_ZONES']
+    con, rows = _open_window(current_app.config['SPOTS_DB'], start, _TABLE_COLUMNS)
+    labels, band_of = {}, {}
 
-    # Spots in chronological order
-    docs = query_spots(last_interval, ('id', 'ts', 'grid', 'frequency', 'mode'), as_dicts=True)
+    def encode(row):
+        id_, ts, freq, mode, grid = row
+        zone = zone_lookup(grid, cq_zones)
+        if zone is BAD_GRID:
+            return None
+        band = band_of.get(freq)
+        if band is None:
+            band = band_of[freq] = frequency_to_band(freq)
+        return id_, _encode((id_, _minute_label(labels, ts), band, mode, zone))
 
-    labels = {}
-    results = []
-    for doc in docs:
-        # Convert transmitter grid square to coordinates
-        txlat, txlon = maidenhead.to_location(doc.get("grid"))
-        # Lookup CQ zone for regional classification
-        zone = get_cq_zone(txlat, txlon, cq_zones)
-        # Convert frequency to band name
-        band = frequency_to_band(doc.get('frequency'))
-
-        results.append({
-            "id": f"${doc.get('id')}",
-            "band": band,
-            "grid": f"{doc.get('grid')}",
-            "time": _minute_label(labels, doc['ts']),
-            "cq_zone": zone,
-            "mode": f"{doc.get('mode')}",
-        })
-
-    return results
+    return _stream(con, rows, '{"v":1,"fields":' + _encode(TABLE_FIELDS) + ',"rows":[', encode, start)
 
 
 def spots_for_indicators(minutes):
@@ -231,41 +225,69 @@ def fetch_spots_for_map(last_interval=15):
     """
     start = _window_start(last_interval)
     rxlat, rxlon = maidenhead.to_location(current_app.config['RECEIVER_GRIDSQUARE'])
-    return _map_chunks(current_app.config['SPOTS_DB'], start,
-                       current_app.config.get('RECEIVER_CALLSIGN'), rxlat, rxlon)
+    con, rows = _open_window(current_app.config['SPOTS_DB'], start, _MAP_COLUMNS)
+    # A window holds few distinct grids and frequencies: convert each once.
+    where, band_of, labels = {}, {}, {}
+
+    def encode(row):
+        id_, ts, freq, mode, snr, drift, power, call, grid = row
+        loc = where.get(grid)
+        if loc is None:
+            try:
+                loc = maidenhead.to_location(grid)
+            except Exception:
+                loc = (0, 0)        # invalid grid square: null island, as before
+            where[grid] = loc
+        band = band_of.get(freq)
+        if band is None:
+            band = band_of[freq] = frequency_to_band(freq)
+        return id_, _encode((id_, ts, _minute_label(labels, ts), band, mode, freq, snr, drift, power,
+                             call, loc[0], loc[1]))
+
+    head = ('{"v":1,"rx":' + _encode({'sign': current_app.config.get('RECEIVER_CALLSIGN'),
+                                       'lat': rxlat, 'lon': rxlon})
+            + ',"fields":' + _encode(MAP_FIELDS) + ',"rows":[')
+    return _stream(con, rows, head, encode, start)
 
 
-def _map_chunks(path, start, rx_sign, rxlat, rxlon):
+def _open_window(path, start, columns):
+    """
+    (connection, cursor) for the window, opened and queried now, so that a
+    database failure raises before a response starts.  (None, ()) while the
+    database does not exist yet.
+    """
     con = _connect(path)
+    if con is None:
+        return None, ()
     try:
-        yield ('{"v":1,"rx":' + _encode({'sign': rx_sign, 'lat': rxlat, 'lon': rxlon})
-               + ',"fields":' + _encode(MAP_FIELDS) + ',"rows":[')
+        return con, _execute(con, _window_sql(columns), (start,))
+    except BaseException:
+        con.close()
+        raise
+
+
+def _stream(con, rows, head, encode, start):
+    """
+    JSON text chunks: head, the rows as encode() gives them, then the tail.
+    encode(row) returns (id, json text), or None to skip the row.  Closes con
+    when the chunks end or the generator closes.
+    """
+    try:
+        yield head
         last_id = 0
-        if con is not None:
-            rows = _execute(con, _window_sql(_MAP_COLUMNS), (start,))
-            # A window holds few distinct grids and frequencies: convert each once.
-            where, band_of, labels = {}, {}, {}
-            buf, sep = [], ''
-            for id_, ts, freq, mode, snr, drift, power, call, grid in rows:
-                loc = where.get(grid)
-                if loc is None:
-                    try:
-                        loc = maidenhead.to_location(grid)
-                    except Exception:
-                        loc = (0, 0)        # invalid grid square: null island, as before
-                    where[grid] = loc
-                band = band_of.get(freq)
-                if band is None:
-                    band = band_of[freq] = frequency_to_band(freq)
-                if id_ > last_id:
-                    last_id = id_
-                buf.append(_encode((id_, ts, _minute_label(labels, ts), band, mode, freq, snr, drift, power,
-                                    call, loc[0], loc[1])))
-                if len(buf) >= _CHUNK_ROWS:
-                    yield sep + ','.join(buf)
-                    buf, sep = [], ','
-            if buf:
+        buf, sep = [], ''
+        for row in rows:
+            out = encode(row)
+            if out is None:
+                continue
+            if out[0] > last_id:
+                last_id = out[0]
+            buf.append(out[1])
+            if len(buf) >= _CHUNK_ROWS:
                 yield sep + ','.join(buf)
+                buf, sep = [], ','
+        if buf:
+            yield sep + ','.join(buf)
         yield f'],"last_id":{last_id},"window_start":{start}}}'
     finally:
         if con is not None:

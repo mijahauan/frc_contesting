@@ -20,11 +20,13 @@ function decodeSpots(json) {
   const rx = json.rx || {};
   const rxVal = { rx_sign: rx.sign ?? null, rx_lat: rx.lat ?? null, rx_lon: rx.lon ?? null };
   const fields = json.fields || [];
-  const col = SPOT_KEYS.map(k => fields.indexOf(k));
+  // The table answer (/tbspots) adds the transmitter's CQ zone.
+  const keys = fields.includes("cq_zone") ? SPOT_KEYS.concat("cq_zone") : SPOT_KEYS;
+  const col = keys.map(k => fields.indexOf(k));
   return (json.rows || []).map(row => {
     const o = {};
-    for (let i = 0; i < SPOT_KEYS.length; i++) {
-      const k = SPOT_KEYS[i];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
       o[k] = k in rxVal ? rxVal[k] : (col[i] >= 0 ? row[col[i]] : null);
     }
     return o;

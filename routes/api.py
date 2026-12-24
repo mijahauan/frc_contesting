@@ -78,14 +78,15 @@ def tbspots():
     """
     REST API endpoint: Fetch spots for table display.
 
-    Optimized endpoint for table view with simplified data structure
-    including CQ zone information for regional aggregation.
+    Optimized endpoint for table view: the compact, streamed answer of /spots
+    with the fields id, time, band, mode, cq_zone.
 
     Query Parameters:
         lastInterval (str): Minutes to look back (default: "15")
 
     Returns:
-        JSON: Array of spot objects with band, grid, time, cq_zone, mode
+        JSON, streamed: {"v", "fields", "rows", "last_id", "window_start"} — see
+        services.spots.fetch_spots_for_table.  Decode with decodeSpots().
 
     Example:
         GET /tbspots?lastInterval=15
@@ -94,8 +95,7 @@ def tbspots():
     minutes = _window()
     if minutes is None:
         return _bad_window()
-    data = fetch_spots_for_table(last_interval=minutes)
-    return jsonify(data)
+    return Response(fetch_spots_for_table(minutes), mimetype='application/json')
 
 
 @api_bp.route('/api/spacewx')
