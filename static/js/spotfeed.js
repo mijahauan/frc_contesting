@@ -178,6 +178,8 @@ function pageEnv(env) {
 }
 
 const _activities = new WeakMap();
+const HELLO_FALLBACK_MS = 2000;     // no shell answer by then: count as active
+const HELLO_RESEND_MS = [500, 1000];
 
 function pageActivity(env) {
   env = pageEnv(env);
@@ -192,42 +194,72 @@ function pageActivity(env) {
   try { myId = win.frameElement ? win.frameElement.id : null; } catch (e) { /* cross-origin */ }
   doc.addEventListener("visibilitychange", notify);
   if (framed) {
+    const origin = (win.location && win.location.origin) || "*";
+    const timers = [];
+    let heard = false;
+    const hello = () => {
+      try { win.parent.postMessage({ type: "frc-hello" }, origin); } catch (e) { /* no shell */ }
+    };
     win.addEventListener("message", ev => {
-      const origin = win.location && win.location.origin;
-      if (origin && ev.origin !== origin) return;
+      if (origin !== "*" && ev.origin !== origin) return;
       if (!ev.data || ev.data.type !== "frc-tab") return;
+      heard = true;
+      timers.forEach(t => env.clearTimeout(t));
       const was = tabActive;
       tabActive = ev.data.active === myId;
       if (tabActive !== was) notify();
     });
-    try { win.parent.postMessage({ type: "frc-hello" }, (win.location && win.location.origin) || "*"); }
-    catch (e) { /* no shell to answer */ }
+    hello();
+    // The shell may not be listening yet: ask again, then give up and run.
+    HELLO_RESEND_MS.forEach(ms => timers.push(env.setTimeout(() => { if (!heard) hello(); }, ms)));
+    timers.push(env.setTimeout(() => {
+      if (heard) return;
+      heard = true;
+      if (!tabActive) { tabActive = true; notify(); }
+    }, HELLO_FALLBACK_MS));
   }
-  const act = { live, subscribe(f) { subs.add(f); return () => subs.delete(f); } };
+  // One record per page of when and how often data was fetched, so any fetch
+  // (first, event-driven, stale, periodic) postpones every poll by a period.
+  const fetched = {};
+  const act = {
+    live,
+    subscribe(f) { subs.add(f); return () => subs.delete(f); },
+    last(key, init) { if (!(key in fetched)) fetched[key] = { at: init, n: 0 }; return fetched[key]; },
+    mark(key) { const r = act.last(key, env.now()); r.at = env.now(); r.n++; },
+  };
   _activities.set(env, act);
   return act;
 }
 
 /**
  * Run fn every periodMs, but only while the page is live.  On becoming live
- * again, run it once at once if the last run lies a full period back.
+ * again, run it once at once if the last fetch lies a full period back.
+ * Fetches made through refetchWhenLive (same key) count as that last fetch.
  * One timer at most.  periodMs <= 0 means no polling.  Returns {stop()}.
+ * key names the data (default "spots"); pollers of unrelated data use their own.
  */
-function pollWhileVisible(fn, periodMs, env) {
+function pollWhileVisible(fn, periodMs, env, key) {
   env = pageEnv(env);
+  key = key || "spots";
   const act = pageActivity(env);
-  let timer = null, last = env.now(), stopped = false;
+  const rec = act.last(key, env.now());
+  rec.at = env.now();                 // starting (or restarting) a poll: the page is fresh
+  let timer = null, stopped = false;
   const clear = () => { if (timer !== null) { env.clearTimeout(timer); timer = null; } };
-  const run = () => { last = env.now(); fn(); };
+  const run = () => { act.mark(key); fn(); };
   function arm() {
     clear();
     if (stopped || !(periodMs > 0) || !act.live()) return;
-    timer = env.setTimeout(() => { timer = null; run(); arm(); }, Math.max(0, last + periodMs - env.now()));
+    timer = env.setTimeout(() => {
+      timer = null;
+      if (env.now() - rec.at >= periodMs) run();    // else a fetch intervened
+      arm();
+    }, Math.max(0, rec.at + periodMs - env.now()));
   }
   const unsub = act.subscribe(isLive => {
     if (stopped) return;
     if (!isLive) { clear(); return; }
-    if (periodMs > 0 && env.now() - last >= periodMs) run();
+    if (periodMs > 0 && env.now() - rec.at >= periodMs) run();
     arm();
   });
   arm();
@@ -237,15 +269,19 @@ function pollWhileVisible(fn, periodMs, env) {
 /**
  * For refetches a page is asked to do (another frame changed a setting):
  * request() runs fn now when the page is live; otherwise it marks the page
- * stale and fn runs once when the page becomes live.  Returns {request, stop}.
+ * stale and fn runs once when the page becomes live, unless a poll has
+ * fetched in the meantime.  Returns {request, stop}.
  */
-function refetchWhenLive(fn, env) {
+function refetchWhenLive(fn, env, key) {
   env = pageEnv(env);
+  key = key || "spots";
   const act = pageActivity(env);
-  let stale = false;
-  const unsub = act.subscribe(isLive => { if (isLive && stale) { stale = false; fn(); } });
+  const rec = act.last(key, env.now());
+  let staleAt = null;                 // fetch count when the mark was taken
+  const run = () => { staleAt = null; act.mark(key); fn(); };
+  const unsub = act.subscribe(isLive => { if (isLive && staleAt !== null && rec.n === staleAt) run(); else if (isLive) staleAt = null; });
   return {
-    request() { if (act.live()) { stale = false; fn(); } else stale = true; },
+    request() { if (act.live()) run(); else staleAt = rec.n; },
     stop() { unsub(); },
   };
 }

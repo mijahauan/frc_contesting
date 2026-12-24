@@ -84,7 +84,7 @@ test("a framed page asks the shell, and polls only while its tab is active", () 
   const env = makeEnv({ framed: true, id: "table-frame" }); let n = 0;
   pollWhileVisible(() => n++, 1000, env);
   assert.deepStrictEqual(env.parent.posted, [{ type: "frc-hello" }]);
-  env.advance(3000);
+  env.advance(1500);
   assert.strictEqual(n, 0);
   env.tab("table-frame");
   assert.strictEqual(n, 1);
@@ -97,7 +97,7 @@ test("messages from another origin are ignored", () => {
   const env = makeEnv({ framed: true, id: "a" }); let n = 0;
   pollWhileVisible(() => n++, 1000, env);
   env.tab("a", "http://evil");
-  env.advance(2000);
+  env.advance(1500);
   assert.strictEqual(n, 0);
 });
 
@@ -137,4 +137,64 @@ test("stale mark on an inactive tab refetches when the tab turns active", () => 
   const r = refetchWhenLive(() => n++, env);
   r.request(); assert.strictEqual(n, 0);
   env.tab("map-frame"); assert.strictEqual(n, 1);
+});
+
+// --- fix round 1 ---
+
+for (const order of ["poller first", "refetch first"]) {
+  test(`stale mark and expired period coincide (${order}): one fetch on show`, () => {
+    const env = makeEnv({ framed: true, id: "table-frame" }); let n = 0;
+    const f = () => n++;
+    let r, p;
+    if (order === "poller first") { p = pollWhileVisible(f, 1000, env); r = refetchWhenLive(f, env); }
+    else { r = refetchWhenLive(f, env); p = pollWhileVisible(f, 1000, env); }
+    env.tab("map-frame");
+    r.request();
+    env.advance(400000);
+    assert.strictEqual(n, 0);
+    env.tab("table-frame");
+    assert.strictEqual(n, 1);
+    env.advance(999); assert.strictEqual(n, 1);
+    env.advance(1); assert.strictEqual(n, 2);
+  });
+}
+
+test("after an event-driven fetch the next poll comes one period later", () => {
+  const env = makeEnv(); let n = 0;
+  const f = () => n++;
+  pollWhileVisible(f, 1000, env);
+  const r = refetchWhenLive(f, env);
+  env.advance(600);
+  r.request(); assert.strictEqual(n, 1);
+  env.advance(900); assert.strictEqual(n, 1);
+  env.advance(100); assert.strictEqual(n, 2);
+  assert.strictEqual(env.timers.size, 1);
+});
+
+test("a framed page that hears nothing counts as active after 2 s, and re-sends hello", () => {
+  const env = makeEnv({ framed: true, id: "map-frame" }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.advance(1900); assert.strictEqual(n, 0);
+  assert.ok(env.parent.posted.length >= 2);
+  assert.ok(env.parent.posted.length <= 4);
+  env.advance(100);
+  assert.strictEqual(n, 1);
+  env.advance(1000); assert.strictEqual(n, 2);
+});
+
+test("a reply of inactive keeps a framed page inactive", () => {
+  const env = makeEnv({ framed: true, id: "map-frame" }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.tab("table-frame");
+  env.advance(10000);
+  assert.strictEqual(n, 0);
+});
+
+test("a late shell message overrides the fallback", () => {
+  const env = makeEnv({ framed: true, id: "map-frame" }); let n = 0;
+  pollWhileVisible(() => n++, 1000, env);
+  env.advance(2500); assert.strictEqual(n, 1);
+  env.tab("table-frame");
+  const k = n;
+  env.advance(5000); assert.strictEqual(n, k);
 });

@@ -20,7 +20,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const tabButtons = document.querySelectorAll(".dash-tab-btn");
   const frames = document.querySelectorAll(".dash-frame");
 
-  let activeId = null;
+  // The tab shown first, so a frame that asks before activate() runs still
+  // gets an answer.
+  const firstView = new URLSearchParams(window.location.search).get("view") || "map";
+  let activeId = ([...tabButtons].find(b => b.dataset.view === firstView) || tabButtons[0])?.dataset.target ?? null;
 
   function setUrlParams(update) {
     const p = new URLSearchParams(window.location.search);
