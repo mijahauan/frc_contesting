@@ -70,7 +70,7 @@ called `spots`. Earlier versions kept them in a MongoDB collection,
   (pip fills the venvs). After that the station runs offline.
 
 **With a sigmond that knows `frc-contesting`** nothing is needed: it is standard on
-every station that runs station-web, and `smd align --apply` installs it. To add or
+every station that runs station-web and psk-recorder, and `smd align --apply` installs it. To add or
 drop it by hand:
 
 ```bash
