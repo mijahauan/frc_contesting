@@ -83,10 +83,11 @@ sigmond treats this repository as one component with two services: the root
 `deploy.toml` and `scripts/install.sh` cover both, and `frc-contesting
 version|inventory|validate|status --json` joins their answers.
 
-**With an older sigmond**, or none:
+**With an older sigmond**, or none (this work sits on the `dashboard-integration`
+branch until it is merged to `main`):
 
 ```bash
-sudo -u sigmond git clone https://github.com/HamSCI/frc_contesting.git \
+sudo -u sigmond git clone -b dashboard-integration https://github.com/HamSCI/frc_contesting.git \
   /opt/git/sigmond/frc-contesting
 
 # Creates the `frc` user and /var/lib/frc, builds both venvs, links units and
