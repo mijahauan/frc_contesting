@@ -70,12 +70,12 @@ called `spots`. Earlier versions kept them in a MongoDB collection,
 * Debian bookworm or trixie, with internet access during the first install
   (pip fills the venvs). After that the station runs offline.
 
-The sigmond modules, the Waterfall tab and click-to-listen are on the
-`waterfall-displays` branch. They are not merged to `main` yet.
+These modules are on the `dashboard-integration` branch until it is merged to
+`main`.
 
 ```bash
 # 1. Put this repo where sigmond discovers clients, and link the two clients
-sudo -u sigmond git clone -b waterfall-displays https://github.com/HamSCI/frc_contesting.git \
+sudo -u sigmond git clone -b dashboard-integration https://github.com/HamSCI/frc_contesting.git \
   /opt/git/sigmond/frc-contesting
 sudo ln -sfn /opt/git/sigmond/frc-contesting/sigmond/frc-spot-store /opt/git/sigmond/frc-spot-store
 sudo ln -sfn /opt/git/sigmond/frc-contesting/sigmond/frc-dashboard  /opt/git/sigmond/frc-dashboard
@@ -116,7 +116,7 @@ The installers never overwrite existing configs in `/etc/frc-*/`. A section adde
 as `[listen]`, won't appear in an old config file. The code uses that section's
 defaults until you add it from `config/frc-dashboard-config.toml.template`.
 
-## Data mapping (sink → `wspr_db.spots`)
+## Data mapping (sink → `spots`)
 
 | Dashboard field | WSPR (`wspr.spots`) | FT8/FT4 (`psk.spots`) |
 |---|---|---|

@@ -190,7 +190,6 @@ Spots reach the SQLite spots database by one of two paths. The waterfalls and cl
 ### Prerequisites
 
 - Python 3.8 or higher
-- MongoDB 4.x or higher
 - Modern web browser (Chrome, Firefox, Safari, Edge)
 - PSWS receiver system: RX-888 + ka9q-radio with either sigmond (recommended; needed for the
   Waterfall and Full HF tabs and click-to-listen) or WSPRDaemon
@@ -217,12 +216,13 @@ pip install -r requirements.txt
 
 See [requirements.txt](requirements.txt) for the complete list:
 - flask>=2.0.0 - Web framework
-- pymongo>=4.0.0 - MongoDB driver
 - maidenhead>=1.1.0 - Grid square conversion
 - geopandas>=0.10.0 - Geospatial data
 - shapely>=1.8.0 - Geometric operations
 - geopy>=2.2.0 - Geocoding
 - python-dotenv>=0.19.0 - Environment variable management
+
+The spots database is SQLite, which Python's standard library includes. No database server is needed.
 
 ### Static Data Files
 
@@ -240,49 +240,23 @@ All required static data files are included in the repository — no separate do
 
 ### Database Connection
 
-The application uses environment variables for secure credential management.
+The spots live in one SQLite file. The application reads its path from the environment.
 
 1. Copy the example environment file:
    ```bash
    cp .env.example .env
    ```
 
-2. Edit `.env` and set your MongoDB credentials:
+2. Edit `.env` if the file is not in the default place:
    ```bash
-   MONGODB_HOST=your_mongodb_host
-   MONGODB_PORT=27017
-   MONGODB_USERNAME=your_username
-   MONGODB_PASSWORD=your_password
-   MONGODB_DATABASE=wspr_db
+   FRC_SPOTS_DB=/var/lib/frc/spots.db
    ```
 
+`frc-spot-store` (sigmond) or `storedb/storedb.py` (WSPRDaemon) creates and fills the file. There are no
+credentials: file permissions decide who can read it. The account that runs the dashboard needs write access
+to the file's directory too, for SQLite's `-shm` file.
+
 **IMPORTANT:** Never commit the `.env` file to git! It's already in `.gitignore`.
-
-### MongoDB Authentication Setup
-
-If your MongoDB instance does not yet have a user configured, create one before running the app:
-
-```bash
-mongosh
-```
-
-```js
-use wspr_db
-db.createUser({
-  user: "wspr_user",
-  pwd: "choose_a_strong_password",
-  roles: [{ role: "readWrite", db: "wspr_db" }]
-})
-```
-
-Then set the matching credentials in your `.env` file:
-
-```bash
-MONGODB_USERNAME=wspr_user
-MONGODB_PASSWORD=choose_a_strong_password
-```
-
-> **Note:** By default, MongoDB on a fresh install has no authentication enabled. It is strongly recommended to enable authentication, especially if the machine is network-accessible. See the [MongoDB security checklist](https://www.mongodb.com/docs/manual/administration/security-checklist/) for details.
 
 ### Receiver Station Configuration
 
@@ -622,42 +596,31 @@ just offshore is given the nearest section within about 50 km.
 
 ## Database Schema
 
-### MongoDB Collection: `wspr_db.spots`
+### SQLite Table: `spots`
 
-Each document represents one decoded WSPR/FT8/FT4 spot.
+The file is `/var/lib/frc/spots.db` (or `FRC_SPOTS_DB`). Each row is one decoded WSPR, FT8 or FT4 spot, and
+holds only what the pages read.
 
-**Schema:**
-```javascript
-{
-  _id: ObjectId("..."),
-  callsign: "W1ABC",           // Transmitter callsign
-  rx_callsign: "W3USR",        // Receiver callsign
-  grid: "FN42hx",              // Maidenhead grid square (4 or 6 characters)
-  frequency: 14.097062,        // Frequency in MHz
-  band: "20m",                 // Band designation
-  mode: "wspr",                // Mode: "wspr", "ft8", or "ft4"
-  snr: -15,                    // SNR in dB (null for FT8/FT4 from sigmond's decode_ft8)
-  drift: 0,                    // Frequency drift in Hz/minute (WSPR only)
-  power: 23,                   // Transmit power in dBm (WSPR only)
-  dt: -0.70,                   // Decode time offset in seconds
-  sync: 0.78,                  // Decoder sync quality (WSPR only)
-  jobtype: 2,                  // Decoder pass (WSPR via storedb only)
-  date: "260107",              // Date in YYMMDD format (UTC)
-  time: "1430"                 // Time in HHMM format (UTC)
-}
-```
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | INTEGER, primary key | Row number; the browser asks for rows after the last one it has |
+| `ts` | INTEGER | Spot time, epoch seconds (UTC) |
+| `callsign` | TEXT | Transmitter callsign |
+| `grid` | TEXT | Maidenhead grid square (4 or 6 characters) |
+| `frequency` | REAL | Frequency in MHz |
+| `band` | TEXT | Band designation, e.g. `20m` |
+| `mode` | TEXT | `wspr`, `ft8` or `ft4` |
+| `snr` | INTEGER | SNR in dB (null for FT8/FT4 from sigmond's `decode_ft8`) |
+| `drift` | INTEGER | Frequency drift in Hz/minute (WSPR only) |
+| `power` | INTEGER | Transmit power in dBm (WSPR only) |
 
-`frc-spot-store` also writes `ts` (a UTC datetime, used by a 30-day TTL index), `spot_key` (unique
-`mode|slot|call|band`, so re-ingesting never duplicates) and a few provenance fields the dashboard
-ignores. See [sigmond/README.md](sigmond/README.md#data-mapping-sink--wspr_dbspots) for the full mapping.
+**Index:** one unique key on `(ts, callsign, mode, band)`. It makes a repeated spot a no-op and serves the
+time-window queries and the retention sweep.
 
-> **Older data:** before August 3, 2026, `storedb.py` mislabeled columns (`snr` held the sync metric and
-> `drift` held `dt`) and did not store power, drift or jobtype. Documents ingested before then keep those
-> values; there is no retroactive migration.
-
-**Indexes:**
-- `(date, time)` for the time-window queries
-- `spot_key` (unique, sparse) and `ts` (TTL), created by `frc-spot-store`
+The schema is defined in
+[store.py](sigmond/frc-spot-store/src/frc_spot_store/store.py). See
+[sigmond/README.md](sigmond/README.md#spot-storage-sqlite) for the field mapping and how old files are handled.
+Spots stored in MongoDB by earlier versions do not move across.
 
 **Data Source:**
 - `frc-spot-store` (sigmond) or `storedb` (WSPRDaemon); see [Architecture Diagram](#architecture-diagram)
@@ -681,7 +644,7 @@ frc_contesting/
 │   ├── api.py                 # JSON API routes (/spots, /tbspots, /config, /api/time, /api/spacewx, /api/aurora, /api/psws)
 │   └── waterfall.py           # /waterfall, /spectrum, /api/waterfall, /api/spectrum, /api/listen/* (relay to the supervisor)
 ├── services/                  # Backend business logic
-│   ├── spots.py               # MongoDB queries & spot processing
+│   ├── spots.py               # SQLite queries & spot processing
 │   ├── geo.py                 # CQ zone point-in-polygon lookups
 │   ├── spacewx.py             # NOAA SWPC space-weather fetch/cache (optional)
 │   └── psws.py                # Local PSWS: hf-timestd Doppler, spot indicators
@@ -728,16 +691,16 @@ frc_contesting/
 │       └── sections/
 │           └── arrl_rac_sections.json     # 85 ARRL/RAC sections (470kB, tools/build_arrl_sections.py)
 ├── sigmond/                   # sigmond clients for ka9q-radio stations (see sigmond/README.md)
-│   ├── frc-spot-store/        # sigmond sink → MongoDB spot ingestion
+│   ├── frc-spot-store/        # sigmond sink → SQLite spot ingestion
 │   ├── frc-dashboard/         # Supervisor: gunicorn + radiod spectrum/audio channels
 │   ├── psk-dt-watchdog/       # Restarts psk-recorder when its FT8 slot timing drifts (W3USR-06)
-│   └── scripts/               # MongoDB setup
+│   └── scripts/               # Shared: service user, CPU affinity
 ├── tools/
 │   └── build_arrl_sections.py # Builds static/vendor/sections/arrl_rac_sections.json
 ├── docs/                      # REQUIREMENTS.md, PROJECT_PLAN.md, Sphinx docs, FRC feature guide (PDF)
-├── storedb/                   # WSPRDaemon → MongoDB ingestion
+├── storedb/                   # WSPRDaemon → SQLite ingestion
 │   ├── storedb.sh             # Shell wrapper called by WSPR_LOGGING_CMD
-│   └── storedb.py             # Reads decoded spots and upserts into MongoDB
+│   └── storedb.py             # Reads decoded spots and writes them to spots.db
 ├── templates/                 # Flask HTML templates
 │   ├── both.html              # Tabbed dashboard (Map, Table, Bands, States, Waterfall, Full HF)
 │   ├── index_ft.html          # Map view
@@ -782,7 +745,7 @@ The dashboard receives spot data via a script called by WSPRDaemon after each de
 
 After each decode cycle, WSPRDaemon calls [storedb/storedb.sh](storedb/storedb.sh), which activates the virtual environment and runs [storedb/storedb.py](storedb/storedb.py). The Python script reads the decoded spots from `/dev/shm/wsprdaemon/uploads/wsprnet/spots.txt` and writes them to the same SQLite table as `frc-spot-store` (`/var/lib/frc/spots.db`, or `FRC_SPOTS_DB`), keeping 7 days. A unique key on time, callsign, mode and band stores each spot once, however often the script runs.
 
-Credentials and receiver configuration are read from `.env` — no hardcoded values.
+The database path and receiver configuration are read from `.env`.
 
 #### Manual test
 
@@ -790,7 +753,7 @@ To verify the integration before restarting WSPRDaemon:
 
 ```bash
 /path/to/frc_contesting/storedb/storedb.sh
-mongosh "mongodb://YOUR_USER:YOUR_PASSWORD@localhost:27017/admin" --eval "db.getSiblingDB('wspr_db').spots.countDocuments()" --quiet
+python3 -c "import sqlite3; print(sqlite3.connect('file:/var/lib/frc/spots.db?mode=ro', uri=True).execute('SELECT count(*) FROM spots').fetchone()[0])"
 ```
 
 ### Running the Development Server
@@ -832,8 +795,8 @@ python web-ft.py
 - Use browser DevTools Console to debug JavaScript
 
 **Database Changes:**
-- Connect to MongoDB: `mongosh "mongodb://$MONGODB_USERNAME:$MONGODB_PASSWORD@$MONGODB_HOST:$MONGODB_PORT"`
-- Query spots: `db.spots.find().sort({date: -1, time: -1}).limit(10)`
+- Open the file read-only: `sqlite3 -readonly /var/lib/frc/spots.db` (Debian package `sqlite3`)
+- Query spots: `SELECT datetime(ts, 'unixepoch'), * FROM spots ORDER BY ts DESC LIMIT 10;`
 
 ### Adding New Filters
 
@@ -901,7 +864,7 @@ Create `/etc/systemd/system/frc-dashboard.service`, replacing `YOUR_USER` and `/
 ```ini
 [Unit]
 Description=FRC Contesting Dashboard
-After=network.target mongod.service
+After=network.target
 
 [Service]
 User=YOUR_USER
@@ -948,7 +911,7 @@ server {
 
 ### Security Considerations
 
-- **MongoDB Authentication:** Use strong passwords and restrict network access
+- **Spots database:** a local file with no network port; keep `/var/lib/frc` readable only by the service account
 - **HTTPS:** Use Let's Encrypt certificates for production
 - **CORS:** Configure if frontend is served from different domain
 - **Rate Limiting:** Implement to prevent API abuse
@@ -960,16 +923,12 @@ server {
 
 ### Common Issues
 
-#### MongoDB Connection Failed
-
-**Error:** `ServerSelectionTimeoutError: <host>:<port>`
+#### Spots Database Missing or Unreadable
 
 **Solutions:**
-- Check MongoDB server is running: `systemctl status mongod`
-- Verify network connectivity: `ping $MONGODB_HOST`
-- Check firewall rules allow the configured port
-- Verify credentials in your `.env` file match the MongoDB server configuration
-- Ensure `MONGODB_PASSWORD` environment variable is set
+- Check that `FRC_SPOTS_DB` names the file the ingester writes (default `/var/lib/frc/spots.db`)
+- Check that the ingester runs: `systemctl status frc-spot-store@default`, or run `storedb/storedb.sh` by hand
+- Check that the dashboard's account can read the file and write to its directory: `ls -la /var/lib/frc`
 
 #### No Spots Displayed
 
@@ -978,8 +937,8 @@ server {
 **Debugging:**
 1. Check raw API response: `curl http://localhost:5000/spots?lastInterval=60`
 2. Verify spots exist in database:
-   ```javascript
-   db.spots.find().sort({date: -1, time: -1}).limit(5)
+   ```bash
+   python3 -c "import sqlite3; print(sqlite3.connect('file:/var/lib/frc/spots.db?mode=ro', uri=True).execute('SELECT * FROM spots ORDER BY ts DESC LIMIT 5').fetchall())"
    ```
 3. Check time filtering - database stores UTC times
 4. Verify receiver is actively decoding (check WSPRDaemon logs)
